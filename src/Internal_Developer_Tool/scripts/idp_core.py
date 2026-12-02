@@ -24034,7 +24034,7 @@ done
         env_type   = cfg.get("env_type", "")
         karaf_home = cfg.get("karaf_home", "")
         if not container:
-            return jsonify({"ok": True, "running": False, "container": container})
+            return jsonify({"ok": True, "running": False, "container": container, "env_type": env_type})
         if env_type == "Karaf" and karaf_home and _docker_container_running(container):
             try:
                 import subprocess as _sub
@@ -24049,8 +24049,10 @@ done
                 running = False
         else:
             running = _docker_container_running(container)
-        return jsonify({"ok": True, "running": running, "container": container,
+        return jsonify({"ok": True, "running": running, "container": container, "env_type": env_type,
                         "debug": bool(running and _local_debug_mode(container))})
+
+    _karaf_debug = {}
 
     @app.route("/api/local-app/<app_name>/server-op", methods=["POST"])
     def api_generic_server_op(app_name):
@@ -24102,16 +24104,21 @@ done
                         out = out + "\n" + out2
                     _finish(ok, out)
                     return
-                if operation == "start_debug" or (operation == "start" and env_type == "Tomcat"):
+                if operation == "start_debug" and is_karaf:
+                    pass                                     # handled by the Karaf branch below
+                elif operation == "start_debug" or (operation == "start" and env_type == "Tomcat"):
                     _docker_run(["docker", "start", container], timeout=30)
                     ok, out = _local_tomcat_start(container, app_name, debug=(operation == "start_debug"))
                     _finish(ok, out)
                     return
                 if is_karaf:
                     stop_cmd  = f"sh '{karaf_home}/bin/stop' 2>/dev/null || true; sleep 3; PID=$(ps -ef | grep karaf.main.Main | grep -v grep | awk '{{print $2}}'); [ -n \"$PID\" ] && kill -9 $PID 2>/dev/null; rm -f '{karaf_home}/lock' 2>/dev/null; echo stopped"
-                    start_cmd = f"'{karaf_home}/bin/start'"
+                    # KARAF_DEBUG: start_debug -> true; start -> blank; restart keeps whatever the last start used (debug port 5005)
+                    if operation == "start_debug": _karaf_debug[app_name] = "true"
+                    elif operation == "start": _karaf_debug[app_name] = ""
+                    start_cmd = f"export KARAF_DEBUG={_karaf_debug.get(app_name, '')}; '{karaf_home}/bin/start'"
                     lines = []
-                    if operation == "start":
+                    if operation in ("start", "start_debug"):
                         _docker_run(["docker", "start", container], timeout=30)
                         ok, out = _docker_exec(start_cmd, timeout=30)
                         lines.append(out)

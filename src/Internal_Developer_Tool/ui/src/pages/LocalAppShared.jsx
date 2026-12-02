@@ -2717,6 +2717,8 @@ export function AppServerTab({ appName, displayName, serverType }) {
   const [loading,      setLoading]      = useState(true)
   const [logSignal,    setLogSignal]    = useState(0)
   const termRef = useRef(null)
+  // the configured server type can be blank / "version-based"; the app's resolved env type (from its config) is authoritative
+  const isKaraf = String(serverType || '').toLowerCase() === 'karaf' || String(serverStatus?.env_type || '').toLowerCase() === 'karaf'
 
   function fetchStatus() {
     fetch(`/api/local-app/${appName}/server-status`)
@@ -2817,9 +2819,9 @@ export function AppServerTab({ appName, displayName, serverType }) {
                 ? <><span className="spinner" style={{ width: 11, height: 11, borderWidth: 1.5 }} /> Starting…</>
                 : '▶ Start'}
             </button>
-            {serverType === 'tomcat' && (
+            {(serverType === 'tomcat' || isKaraf) && (
               <button className="btn btn-sm" onClick={() => runOp('start_debug')} disabled={busy}
-                title="export DEBUG=true, then startServer -d"
+                title={isKaraf ? 'export KARAF_DEBUG=true, then start Karaf. Debug port would be 5005' : 'export DEBUG=true, then startServer -d'}
                 style={{ color: '#7b1fa2', borderColor: '#7b1fa2' }}>
                 {busy && opKind === 'start_debug'
                   ? <><span className="spinner" style={{ width: 11, height: 11, borderWidth: 1.5 }} /> Starting (debug)…</>
@@ -2848,7 +2850,7 @@ export function AppServerTab({ appName, displayName, serverType }) {
       )}
 
       {/* ── Op output (shown when active) ── */}
-      {opKind !== 'stop' && opKind !== 'start_debug' && !(['start', 'restart'].includes(opKind) && serverType === 'tomcat') && (opStatus || opOutput) && (
+      {opKind !== 'stop' && !(opKind === 'start_debug' && !isKaraf) && !(['start', 'restart'].includes(opKind) && serverType === 'tomcat') && (opStatus || opOutput) && (
         <div className="card" style={{ marginBottom: 12 }}>
           <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 6, display: 'flex', gap: 8, alignItems: 'center' }}>
             {opKind && opKind.charAt(0).toUpperCase() + opKind.slice(1)} output
