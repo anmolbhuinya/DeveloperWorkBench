@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
+import { FixVersionBlock } from './SprintPage'
 
 const BASE = '/project-management/engineering-intelligence'
 const API = '/api/project-management/ei'
@@ -241,6 +242,14 @@ function BranchPanel({ d, itemKey, reload }) {
 
 // Implement Clone stage: a ticket that already has a Clone Workflow project is associated with it (its status feeds the stage);
 // only a ticket without one starts a new clone workflow, with the ticket and release version filled in
+// Release branch / App version / Code freeze / Release date of the ticket - the same block Sprint > My Stories > Project shows
+function ReleaseInfo({ itemKey, proj }) {
+  const [pv, setPv] = useState(null)
+  useEffect(() => { api(`${SPRINT_API}/project-preview`, 'POST', { jira_id: itemKey, story: proj.story, issue_type: proj.issue_type }).then(setPv) }, [itemKey])
+  if (!pv?.ok || !pv.fix_versions?.length) return null
+  return <div style={{ marginTop: 8 }}><FixVersionBlock fixVersions={pv.fix_versions} app={(pv.rule?.application || proj.application || '').toLowerCase()} codeFreezeDate={pv.code_freeze_date} releaseDate={pv.release_date} /></div>
+}
+
 // Release Stabilization and Mechanics: associate the Bug - Clone / Feature - Clone tickets this work covers
 function AssocPanel({ itemKey, typ }) {
   const [data, setData] = useState(null)
@@ -558,6 +567,7 @@ function ItemWorkflow({ cfg, typeSlug, itemKey }) {
             </span>
           </div>
           {d.project.story && <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>{d.project.story}</div>}
+          <ReleaseInfo itemKey={itemKey} proj={d.project} />
         </div>)}
       {msg && <div style={{ fontSize: 12, color: '#2e7d32', marginBottom: 6 }}>✓ {msg}</div>}
       {err && <div className="alert alert-error" style={{ fontSize: 12, marginBottom: 6 }}>{err}</div>}

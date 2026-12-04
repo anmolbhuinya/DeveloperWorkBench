@@ -14,7 +14,7 @@ function displayName(f)  { return f.replace(/^.+_\d{4}-\d{2}-\d{2}_/, '').replac
 function teamFrom(f)     { const m = f.match(/^(.+)_\d{4}-\d{2}-\d{2}_/); return m ? m[1] : '' }
 function stemOf(file)    { return file.replace(/\.xlsx$/i, '') }
 
-function FixVersionBlock({ fixVersions, app, codeFreezeDate, releaseDate }) {
+export function FixVersionBlock({ fixVersions, app, codeFreezeDate, releaseDate }) {
   const [resolved, setResolved] = useState({})
   const fvKey = (fixVersions || []).join(',')
 
