@@ -275,7 +275,7 @@ function CreateModal({ onClose, initial, releaseBranch, featureBranch, app }) {
         setIntegCategories(d.categories); setIntegGroups(d.groups || {})
         // Clone: re-check exactly the groups the source project ran with
         if (initial?.integ_groups) {
-          const cat = initial.integ_category || 'Platform'
+          const cat = initial.integ_category || (d.categories.length ? 'Platform' : '*')
           const picked = new Set(String(initial.integ_groups).split(',').map(x => x.trim()).filter(Boolean))
           const excluded = (d.groups?.[cat] || []).filter(g => !picked.has(g))
           setIntegSettings(p => ({ ...p, excluded: { ...(p.excluded || {}), [cat]: excluded } }))
@@ -296,10 +296,12 @@ function CreateModal({ onClose, initial, releaseBranch, featureBranch, app }) {
     localStorage.setItem(INTEG_SETTINGS_LS, JSON.stringify(next))
   }
 
+  const catOptions = integCategories          // empty for jobs without a category parameter (Connector)
+  const catKey = catOptions.length === 0 ? '*' : (catOptions.includes(integSettings.category) ? integSettings.category : catOptions[0])
+
   const submit = async () => {
     if (!form.feature_branch.trim()) { setErr('Feature Branch is required.'); return }
     if (!form.dest_branch.trim()) { setErr('Dest Branch is required.'); return }
-    const catKey       = integSettings.category || 'Platform'
     const catGroups    = integGroups[catKey] || []
     const pickedGroups = selectedIntegGroups(catGroups, (integSettings.excluded || {})[catKey])
     const useCustom    = !!(integSettings.custom_groups || '').trim()
@@ -315,7 +317,7 @@ function CreateModal({ onClose, initial, releaseBranch, featureBranch, app }) {
         auto_merge:            form.auto_merge ? 'yes' : 'no',
         run_sonar:             form.run_sonar  ? 'yes' : 'no',
         run_integration_test:  form.run_integration_test ? 'yes' : 'no',
-        integ_category:        form.run_integration_test ? (integSettings.category || 'Platform') : '',
+        integ_category:        form.run_integration_test && catOptions.length > 0 ? catKey : '',
         integ_custom:          form.run_integration_test ? (integSettings.custom_groups || '') : '',
         // only sent when something was deselected; otherwise the category's full list applies
         integ_groups:          form.run_integration_test && !useCustom && pickedGroups.length < catGroups.length ? pickedGroups.join(',') : '',
@@ -334,8 +336,7 @@ function CreateModal({ onClose, initial, releaseBranch, featureBranch, app }) {
     setBusy(false)
   }
 
-  const catOptions = integCategories.length > 0 ? integCategories : ['Platform']
-  const currentCat = integSettings.category || 'Platform'
+  const currentCat = catKey
 
   return (
     <div className="modal-overlay" onClick={() => onClose(false, null)}>
@@ -401,7 +402,7 @@ function CreateModal({ onClose, initial, releaseBranch, featureBranch, app }) {
               <div style={{ fontSize: 12, fontWeight: 600, color: '#58a6ff', marginBottom: 10 }}>
                 Integration Test Settings
               </div>
-              <div className="form-group" style={{ marginBottom: 10 }}>
+              {catOptions.length > 0 && <div className="form-group" style={{ marginBottom: 10 }}>
                 <label className="field-label" style={{ fontSize: 11 }}>Test Group Category</label>
                 <select
                   value={currentCat}
@@ -410,7 +411,7 @@ function CreateModal({ onClose, initial, releaseBranch, featureBranch, app }) {
                 >
                   {catOptions.map(c => <option key={c} value={c}>{c}</option>)}
                 </select>
-              </div>
+              </div>}
               <IntegGroupPicker
                 groups={integGroups[currentCat] || []}
                 excluded={(integSettings.excluded || {})[currentCat]}

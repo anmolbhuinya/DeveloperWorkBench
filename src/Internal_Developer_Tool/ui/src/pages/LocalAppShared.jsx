@@ -5449,8 +5449,8 @@ function GpRunModal({ gpApp, featureBranch: initFeature, destBranch: initDest, r
   async function submit() {
     if (!form.dest_branch.trim()) { setErr('Dest Branch is required.'); return }
     setBusy(true); setErr('')
-    const catOptions = integCategories.length > 0 ? integCategories : ['Platform']
-    const currentCat = integSettings.category || catOptions[0]
+    const catOptions = integCategories          // empty for jobs without a category parameter (Connector): flat group list, key "*"
+    const currentCat = catOptions.length === 0 ? '*' : (catOptions.includes(integSettings.category) ? integSettings.category : catOptions[0])
     const catGroups    = integGroups[currentCat] || []
     const pickedGroups = selectedIntegGroups(catGroups, (integSettings.excluded || {})[currentCat])
     const useCustom    = !!(integSettings.custom_groups || '').trim()
@@ -5467,7 +5467,7 @@ function GpRunModal({ gpApp, featureBranch: initFeature, destBranch: initDest, r
           auto_merge:           form.auto_merge ? 'yes' : 'no',
           run_sonar:            form.run_sonar  ? 'yes' : 'no',
           run_integration_test: form.run_integration_test ? 'yes' : 'no',
-          integ_category:       form.run_integration_test ? currentCat : '',
+          integ_category:       form.run_integration_test && catOptions.length > 0 ? currentCat : '',
           integ_custom:         form.run_integration_test ? (integSettings.custom_groups || '') : '',
           // only sent when something was deselected; otherwise the category's full list applies
           integ_groups:         form.run_integration_test && !useCustom && pickedGroups.length < catGroups.length ? pickedGroups.join(',') : '',
@@ -5480,8 +5480,8 @@ function GpRunModal({ gpApp, featureBranch: initFeature, destBranch: initDest, r
     setBusy(false)
   }
 
-  const catOptions = integCategories.length > 0 ? integCategories : ['Platform']
-  const currentCat = integSettings.category || catOptions[0]
+  const catOptions = integCategories
+  const currentCat = catOptions.length === 0 ? '*' : (catOptions.includes(integSettings.category) ? integSettings.category : catOptions[0])
 
   return (
     <div className="modal-overlay" onClick={() => onClose(null)}>
@@ -5538,13 +5538,13 @@ function GpRunModal({ gpApp, featureBranch: initFeature, destBranch: initDest, r
           {showIntegSettings && (
             <div style={{ border: '1px solid var(--border)', borderRadius: 8, background: 'var(--surface2)', padding: '12px 14px', marginBottom: 12 }}>
               <div style={{ fontSize: 12, fontWeight: 600, color: '#58a6ff', marginBottom: 10 }}>Integration Test Settings</div>
-              <div className="form-group" style={{ marginBottom: 10 }}>
+              {catOptions.length > 0 && <div className="form-group" style={{ marginBottom: 10 }}>
                 <label className="field-label" style={{ fontSize: 11 }}>Test Group Category</label>
                 <select value={currentCat} onChange={e => saveInteg({ category: e.target.value })}
                   style={{ fontSize: 13, padding: '5px 8px', borderRadius: 6, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text)', width: '100%' }}>
                   {catOptions.map(c => <option key={c} value={c}>{c}</option>)}
                 </select>
-              </div>
+              </div>}
               <IntegGroupPicker
                 groups={integGroups[currentCat] || []}
                 excluded={(integSettings.excluded || {})[currentCat]}

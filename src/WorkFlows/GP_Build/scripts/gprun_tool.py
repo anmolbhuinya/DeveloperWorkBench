@@ -411,16 +411,21 @@ def copy_build_parameters(src_wb, dst_wb, feature_branch, dest_branch, auto_merg
             _set_header(dst_ws, col, title)
 
     # Resolve INTEG defaults from INTEG_TEST_GROUP_CATEGORY sheet if present
+    # Only Payor-style jobs have an INTEG_TEST_GROUP_CATEGORY parameter (its default is Platform). Jobs without one (e.g. Connector)
+    # have a flat INTEG_TEST_GROUP list, stored under the "*" row of the category sheet: no category is sent for them.
     _DEFAULT_CAT = "Platform"
-    cat = (integ_category or _DEFAULT_CAT).strip()
+    has_cat_param = src_ws is None or any(str(r[0] or "").strip() == "INTEG_TEST_GROUP_CATEGORY" for r in src_ws.iter_rows(min_row=2, values_only=True))
+    cat = (integ_category or (_DEFAULT_CAT if has_cat_param else "")).strip()
     _integ_group = ""
     if "INTEG_TEST_GROUP_CATEGORY" in src_wb.sheetnames:
         for _row in src_wb["INTEG_TEST_GROUP_CATEGORY"].iter_rows(min_row=2, values_only=True):
-            if str(_row[0] or "").strip() == cat and len(_row) > 1:
+            if str(_row[0] or "").strip() == (cat or "*") and len(_row) > 1:
                 _integ_group = str(_row[1] or "").strip()
                 break
     if integ_groups:  # explicit selection from the UI overrides the category's full list
         _integ_group = integ_groups
+    if (integ_custom or "").strip():  # custom test groups replace the category / selected groups entirely
+        _integ_group = ""
 
     # Write mandatory params FIRST — guaranteed to be present with correct values
     _MANDATORY = {
@@ -433,6 +438,8 @@ def copy_build_parameters(src_wb, dst_wb, feature_branch, dest_branch, auto_merg
         "INTEG_TEST_GROUP":          _integ_group,
         "INTEG_TEST_GROUP_CUSTOM":   integ_custom or "",
     }
+    if not cat:
+        del _MANDATORY["INTEG_TEST_GROUP_CATEGORY"]
     for key, val in _MANDATORY.items():
         r = dst_ws.max_row + 1
         dst_ws.cell(r, 1, key).font = BOLD

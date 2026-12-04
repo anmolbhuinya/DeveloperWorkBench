@@ -135,6 +135,16 @@ def parse_groups_for_categories(grp_script, categories):
     return mapping
 
 
+def parse_flat_groups(grp_script):
+    """INTEG_TEST_GROUP script of a job without categories: every quoted option except the placeholder."""
+    out = []
+    for g in re.findall(r"'([^']+)'", grp_script):
+        g = g.replace(":selected", "").strip()
+        if g and " " not in g and not g.lower().startswith(("please", "select")) and g not in out:
+            out.append(g)
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Write to gp_job_config.xlsx
 # ---------------------------------------------------------------------------
@@ -262,10 +272,19 @@ def main():
     grp_script  = extract_script(xml, "INTEG_TEST_GROUP")
     mapping     = parse_groups_for_categories(grp_script, categories)
 
+    slug = os.path.basename(gp_params_path)
+    if not categories:
+        # job without an INTEG_TEST_GROUP_CATEGORY parameter (e.g. Connector): INTEG_TEST_GROUP is a flat list - keep it under "*"
+        flat = parse_flat_groups(grp_script)
+        print(f"  No category parameter; INTEG_TEST_GROUP has {len(flat)} groups.")
+        print(f"\nWriting to gp_params/{slug}...")
+        write_category_sheet({"*": flat}, ["*"], gp_params_path)
+        print("\nDone.")
+        return
+
     platform_groups = mapping.get(DEFAULT_CAT, [])
     print(f"  '{DEFAULT_CAT}' has {len(platform_groups)} test groups.")
 
-    slug = os.path.basename(gp_params_path)
     print(f"\nWriting to gp_params/{slug}...")
     write_category_sheet(mapping, categories, gp_params_path)
     update_build_params_defaults(",".join(platform_groups), gp_params_path)

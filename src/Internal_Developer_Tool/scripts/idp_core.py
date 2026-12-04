@@ -13224,6 +13224,11 @@ def create_flask_app():
                 except Exception: pass
         for r in sorted(to_del, reverse=True):
             ws.delete_rows(r)
+        # delete_rows moves the cells but not their hyperlinks (config_file / pr_url): the stale refs would be saved and
+        # recreate half-empty rows holding only those two values - re-point every hyperlink at the cell it now belongs to
+        for _hr in ws.iter_rows():
+            for _hc in _hr:
+                if _hc.hyperlink is not None: _hc.hyperlink.ref = _hc.coordinate
         wb.save(str(path))
         return "", 204
 
@@ -13949,7 +13954,7 @@ def create_flask_app():
                     for row in ws.iter_rows(min_row=2, values_only=True):
                         cat = str(row[0] or "").strip()
                         if cat:
-                            categories.append(cat)
+                            if cat != "*": categories.append(cat)          # "*" = flat INTEG_TEST_GROUP list of a job without categories (e.g. Connector)
                             val = str(row[1] or "") if len(row) > 1 else ""
                             groups[cat] = [g.strip() for g in val.split(",") if g.strip()]
                 wb.close()
