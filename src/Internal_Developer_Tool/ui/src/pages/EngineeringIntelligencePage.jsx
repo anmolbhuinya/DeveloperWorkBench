@@ -3,7 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 
 const BASE = '/project-management/engineering-intelligence'
 const API = '/api/project-management/ei'
-const SLUG = { Epic: 'epic', Feature: 'feature', Story: 'story', Task: 'task', Bug: 'bug', Other: 'other' }
+const SLUG = { Epic: 'epic', Feature: 'feature', Story: 'story', Task: 'task', Bug: 'bug', 'Release Stabilization': 'release-stabilization', Other: 'other' }
 const STATUS_CLR = { 'Not Started': '#78909c', 'In Progress': '#1e88e5', Completed: '#43a047', Blocked: '#e53935', Skipped: '#8d6e63' }
 
 const field = { boxSizing: 'border-box', padding: '6px 9px', fontSize: 13, background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)', borderRadius: 6, fontFamily: 'inherit' }
@@ -241,6 +241,43 @@ function BranchPanel({ d, itemKey, reload }) {
 
 // Implement Clone stage: a ticket that already has a Clone Workflow project is associated with it (its status feeds the stage);
 // only a ticket without one starts a new clone workflow, with the ticket and release version filled in
+// Release Stabilization and Mechanics: associate the Bug - Clone / Feature - Clone tickets this work covers
+function AssocPanel({ itemKey, typ }) {
+  const [data, setData] = useState(null)
+  const [k, setK] = useState('')
+  const [t, setT] = useState('Bug - Clone')
+  const [err, setErr] = useState('')
+  const url = `${API}/item/${encodeURIComponent(typ)}/${itemKey}/associations`
+  const load = () => api(url).then(r => setData(r.ok ? r : { associations: [], types: ['Bug - Clone', 'Feature - Clone'] }))
+  useEffect(() => { load() }, [itemKey])
+  const add = async () => { setErr(''); const r = await api(url, 'POST', { key: k, type: t }); if (!r.ok) setErr(r.error); else { setK(''); setData(r) } }
+  const del = async key => setData(await api(url, 'DELETE', { key }))
+  return (
+    <div style={{ border: '1px solid var(--border)', borderLeft: '4px solid #6a1b9a', borderRadius: 8, padding: '10px 14px', margin: '12px 0', background: 'var(--surface)' }}>
+      <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 6 }}>🔗 Associated clone tickets <span style={{ fontWeight: 400, fontSize: 12, color: 'var(--text-muted)' }}>— Bug - Clone / Feature - Clone tickets covered by {itemKey}</span></div>
+      {!data ? <span className="spinner" style={{ width: 12, height: 12, borderWidth: 1.5 }} /> : <>
+        {data.associations.length === 0 && <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 6 }}>No clone tickets associated yet.</div>}
+        {data.associations.map(a => (
+          <div key={a.key} style={{ display: 'flex', gap: 12, alignItems: 'center', fontSize: 12, padding: '4px 0', borderTop: '1px dashed var(--border)' }}>
+            <b>{a.key}</b>
+            <span style={{ background: 'var(--surface2)', border: '1px solid var(--border)', borderRadius: 10, padding: '1px 9px', fontSize: 11 }}>{a.type}</span>
+            {a.ei_type ? <span style={{ color: 'var(--text-muted)' }}>{a.workflow}</span> : <span style={{ color: 'var(--text-muted)' }}>not yet in Engineering Intelligence</span>}
+            <span style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
+              {a.ei_type && <button className="btn btn-sm" style={small} onClick={() => nav2(`${BASE}/work-items/${a.ei_slug}/${a.key}`)}>Open ↗</button>}
+              <button className="btn btn-sm" style={{ ...small, color: '#c62828' }} onClick={() => del(a.key)}>Remove</button>
+            </span>
+          </div>))}
+        <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+          <input value={k} onChange={e => setK(e.target.value)} onKeyDown={e => e.key === 'Enter' && add()} placeholder="PAYOR-210071" style={{ ...field, width: 150, textTransform: 'uppercase' }} />
+          <select value={t} onChange={e => setT(e.target.value)} style={field}>{data.types.map(x => <option key={x}>{x}</option>)}</select>
+          <button className="btn btn-sm btn-primary" onClick={add} disabled={!k.trim()}>＋ Associate</button>
+        </div>
+        {err && <div style={{ fontSize: 12, color: '#c62828', marginTop: 6 }}>{err}</div>}
+      </>}
+    </div>
+  )
+}
+
 function ClonePanel({ d, itemKey, typ, reload }) {
   const proj = d.project
   const [pv, setPv] = useState(null)
@@ -553,6 +590,7 @@ function ItemWorkflow({ cfg, typeSlug, itemKey }) {
           </div>
           <div style={{ fontWeight: 700, fontSize: 16 }}>{stage.n}. {stage.name}</div>
           <div style={{ fontSize: 12, color: 'var(--text-muted)', margin: '4px 0 10px' }}>{stage.description}</div>
+          {stage.assoc && <AssocPanel itemKey={itemKey} typ={t.type} />}
           {stage.clone && <ClonePanel d={d} itemKey={itemKey} typ={t.type} reload={() => api(`${API}/item/${t.type}/${itemKey}`).then(apply)} />}
           {stage.branching && <BranchPanel d={d} itemKey={itemKey} reload={() => api(`${API}/item/${t.type}/${itemKey}`).then(apply)} />}
           <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 10, flexWrap: 'wrap' }}>

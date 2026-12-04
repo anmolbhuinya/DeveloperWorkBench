@@ -29177,6 +29177,12 @@ done
                 wfs = wfs + [_EI_GENERAL_WF]; _ei_write("workflows.json", wfs)
             if not any(w["id"] == "clone_bug" for w in wfs):
                 wfs = wfs + [_EI_CLONE_WF]; _ei_write("workflows.json", wfs)
+            if not any(s_["id"] == "associate_clones" for s_ in stages):
+                stages = stages + _EI_RSM_STAGES; _ei_write("stages.json", stages)
+            if not any(w["id"] == "release_stabilization" for w in wfs):
+                wfs = wfs + [_EI_RSM_WF]; _ei_write("workflows.json", wfs)
+            if not any(t_["type"] == "Release Stabilization" for t_ in types):
+                types = [t_ for t_ in types if t_["type"] != "Other"] + [_EI_RSM_TYPE] + [t_ for t_ in types if t_["type"] == "Other"]; _ei_write("work_item_types.json", types)
         return types, stages, wfs
 
     def _ei_dir(typ, key):
@@ -29252,6 +29258,7 @@ done
         + [(t, "Task", "task_implementation") for t in ("Task", "Technical Task", "Tech Debt", "Sub-task", "Subtask", "Sub-Task", "Internal Task")]
         + [(t, "Bug", "bug_investigation") for t in ("Bug", "Internal Bug", "Product Bug", "Defect", "Doc-Bug")]
         + [(t, "Bug", "clone_bug") for t in ("Clone - Bug", "Clone - Internal Bug")]
+        + [("Release Stabilization and Mechanics", "Release Stabilization", "release_stabilization")]
         + [("*", "Other", "general_work_item")]
     )
     # Clone - Bug: the fix already exists in another release; the work is to bring it over (the existing Clone Workflow tool does the cloning)
@@ -29263,6 +29270,16 @@ done
     ]
     _EI_CLONE_WF = {"id": "clone_bug", "name": "Clone Bug Workflow", "type": "Bug", "builtin": True,
                     "stages": ["clone_source_analysis", "clone_target_release", "clone_applicability", "implement_clone", "regression_risk", "validation_testing", "closure_summary"]}
+    # Release Stabilization and Mechanics: a ticket that is associated with the Bug - Clone / Feature - Clone tickets it covers
+    _EI_RSM_TYPE = {"type": "Release Stabilization", "focus": "Release Stabilization & Mechanics", "workflow": "release_stabilization",
+                    "owner": "Lead Engineer", "contributors": "Senior Engineers, Release Manager"}
+    _EI_RSM_STAGES = [
+        _ei_stage("rsm_scope", "Release & Scope", "Release being stabilized, the branch it lives on and what this ticket is meant to achieve."),
+        _ei_stage("associate_clones", "Associate Clone Tickets", "Associate the Bug - Clone and Feature - Clone tickets this release stabilization work covers."),
+        _ei_stage("rsm_mechanics", "Release Mechanics", "Merges, branch / version mechanics, build and packaging steps performed for the release."),
+    ]
+    _EI_RSM_WF = {"id": "release_stabilization", "name": "Release Stabilization And Mechanics Workflow", "type": "Release Stabilization", "builtin": True,
+                  "stages": ["rsm_scope", "associate_clones", "dependency", "risk_assessment", "rsm_mechanics", "validation_testing", "closure_summary"]}
     _EI_GENERAL_WF = {"id": "general_work_item", "name": "General Work Item", "type": "Other", "builtin": False,
                       "stages": ["requirement", "implementation_plan", "development", "validation", "completion_review"]}
 
@@ -29302,6 +29319,11 @@ done
             have = {r["Jira Issue Type"].lower() for r in rows}
             for t in ("Clone - Bug", "Clone - Internal Bug"):
                 if t.lower() not in have: rows.append({"Jira Issue Type": t, "Work Item Type": "Bug", "Workflow ID": "clone_bug"})
+            try: _ei_sheet_write(EI_ROUTER, "router", _EI_ROUTER_COLS, [[r.get("Jira Issue Type", ""), r.get("Work Item Type", ""), r.get("Workflow ID", "")] for r in rows])
+            except PermissionError: pass
+        if not any(r.get("Jira Issue Type", "").lower() == "release stabilization and mechanics" for r in rows):
+            star = [r for r in rows if r.get("Jira Issue Type") == "*"]                    # router sheet created before this workflow existed
+            rows = [r for r in rows if r.get("Jira Issue Type") != "*"] + [{"Jira Issue Type": "Release Stabilization and Mechanics", "Work Item Type": "Release Stabilization", "Workflow ID": "release_stabilization"}] + star
             try: _ei_sheet_write(EI_ROUTER, "router", _EI_ROUTER_COLS, [[r.get("Jira Issue Type", ""), r.get("Work Item Type", ""), r.get("Workflow ID", "")] for r in rows])
             except PermissionError: pass
         return rows
@@ -29353,7 +29375,7 @@ done
         if not typ: typ, wid = _ei_route(issue_type)
         else: wid = _ei_load_state(d)["meta"].get("Workflow ID", "")
         wname = next((w["name"] for w in _ei_config()[2] if w["id"] == wid), "")
-        return {"type": typ, "slug": typ.lower(), "key": str(key).upper(), "workflow_id": wid, "workflow": wname, "exists": exists}
+        return {"type": typ, "slug": typ.lower().replace(" ", "-"), "key": str(key).upper(), "workflow_id": wid, "workflow": wname, "exists": exists}
 
     def _ei_make_item(typ, key, wid, title, project_rows=None):
         """Create the work item folder (workflow.xlsx, analysis.json, recommendations.json, artifacts\\) and its project info file."""
@@ -29652,6 +29674,7 @@ done
         for o in out:
             o["branching"] = o["id"] in _EI_BRANCH_STAGES
             o["clone"] = o["id"] == "implement_clone"
+            o["assoc"] = o["id"] == "associate_clones"
         return {"ok": True, "meta": st["meta"], "workflow": {"id": wf["id"], "name": wf["name"]}, "stages": out, "notes": st["notes"],
                 "recommendations": rec, "artifacts": arts, "folder": str(d), "project": _ei_project(typ, key)}
 
@@ -29685,6 +29708,34 @@ done
                         "clone_branch": str(so.get("clone_branch") or ""), "clone_pr_url": str(so.get("clone_pr_url") or "")})
         out.sort(key=lambda x: x["created_at"], reverse=True)
         return out
+
+    _EI_ASSOC_TYPES = ("Bug - Clone", "Feature - Clone")
+
+    @app.route("/api/project-management/ei/item/<typ>/<key>/associations", methods=["GET", "POST", "DELETE"])
+    def api_ei_associations(typ, key):
+        """Bug - Clone / Feature - Clone tickets associated with a Release Stabilization and Mechanics work item (associations.json in its folder)."""
+        if typ not in [t["type"] for t in _ei_config()[0]] or not _EI_KEY.match(key): return jsonify({"ok": False, "error": "Unknown work item"}), 404
+        d = _ei_dir(typ, key)
+        if not (d / "workflow.xlsx").exists(): return jsonify({"ok": False, "error": "Unknown work item"}), 404
+        f = d / "associations.json"
+        try: items = _ei_json.loads(f.read_text(encoding="utf-8"))
+        except Exception: items = []
+        if request.method != "GET":
+            b = request.get_json() or {}
+            k = str(b.get("key", "")).strip().upper()
+            if not _EI_KEY.match(k): return jsonify({"ok": False, "error": "Enter a valid ticket key, e.g. PAYOR-210071"})
+            if request.method == "POST":
+                t = b.get("type") if b.get("type") in _EI_ASSOC_TYPES else _EI_ASSOC_TYPES[0]
+                items = [i for i in items if i["key"] != k] + [{"key": k, "type": t, "added": datetime.now().strftime("%Y-%m-%d %H:%M")}]
+            else:
+                items = [i for i in items if i["key"] != k]
+            with _ei_lock: f.write_text(_ei_json.dumps(items, indent=2), encoding="utf-8")
+        out = []
+        for i in items:
+            at, ad = _ei_find_item(i["key"])
+            wf = _ei_load_state(ad)["meta"].get("Workflow", "") if at else ""
+            out.append({**i, "ei_type": at or "", "ei_slug": (at or "").lower().replace(" ", "-"), "workflow": wf})
+        return jsonify({"ok": True, "associations": out, "types": list(_EI_ASSOC_TYPES)})
 
     @app.route("/api/project-management/ei/item/<typ>/<key>/clone-projects", methods=["GET"])
     def api_ei_clone_projects(typ, key):

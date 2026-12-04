@@ -5361,7 +5361,7 @@ export function CodeTab({ appName, displayName, icon, onDeployed, onBranchChange
                     style={{ marginBottom: 0 }} compact />
                 : <div />}
               <div style={{ minWidth: 0 }}>
-                <GpRunPanel appName={appName} branch={localBranch || branch?.branch} releaseBranch={branch?.branch} />
+                <GpRunPanel appName={appName} branch={localBranch || branch?.branch} releaseBranch={branch?.set_branch || branch?.branch} />
               </div>
             </div>
 
