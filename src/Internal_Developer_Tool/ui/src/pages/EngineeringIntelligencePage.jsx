@@ -75,6 +75,36 @@ const SPRINT_API = '/api/project-management/sprint'
 const APP_SLUG = { PAYOR: 'payor', CLASSIC: 'classic', CONNECTOR: 'connector', ENROLLMENT: 'enrollment', PIK: 'pik' }
 const small = { fontSize: 11, padding: '2px 9px' }
 
+// Analytics: time per workflow and per stage (mean / median / min / max over the finished work items)
+function fmtMin(m) { if (m == null) return '-'; if (m < 1) return '0 min'; const h = Math.floor(m / 60), r = Math.round(m % 60); return h ? `${h}h ${r}m` : `${r} min` }
+function AnalyticsPanel() {
+  const [open, setOpen] = useState(false)
+  const [d, setD] = useState(null)
+  useEffect(() => { if (open) api(`${API}/analytics`).then(r => setD(r.ok ? r : { workflows: [] })) }, [open])
+  const cell = { ...td, textAlign: 'right', whiteSpace: 'nowrap' }
+  return (
+    <div className="card" style={{ marginTop: 14 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }} onClick={() => setOpen(o => !o)}>
+        <b style={{ fontSize: 14 }}>{open ? '▾' : '▸'} Analytics</b>
+        <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Mean and median time of each workflow and each stage, from the stages work items have finished</span>
+      </div>
+      {open && !d && <span className="spinner" />}
+      {open && d && d.workflows.map(w => (
+        <div key={w.id} style={{ marginTop: 12 }}>
+          <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 4 }}>{w.name} <span style={{ fontWeight: 400, color: 'var(--text-muted)', fontSize: 12 }}>
+            — {w.items} work item{w.items === 1 ? '' : 's'} · mean {fmtMin(w.workflow.mean)} · median {fmtMin(w.workflow.median)}</span></div>
+          <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+            <thead><tr>{['Stage', 'Finished', 'Mean', 'Median', 'Min', 'Max'].map((h, i) => <th key={h} style={{ ...th, textAlign: i ? 'right' : 'left' }}>{h}</th>)}</tr></thead>
+            <tbody>{w.stages.map(s => (
+              <tr key={s.id} style={{ opacity: s.count ? 1 : 0.5 }}>
+                <td style={td}>{s.name}{s.muted && <span style={{ marginLeft: 8, fontSize: 11, color: '#8d6e63' }}>🔇 muted</span>}</td>
+                <td style={cell}>{s.count}</td><td style={cell}>{fmtMin(s.mean)}</td><td style={cell}>{fmtMin(s.median)}</td><td style={cell}>{fmtMin(s.min)}</td><td style={cell}>{fmtMin(s.max)}</td></tr>))}</tbody>
+          </table>
+        </div>))}
+    </div>
+  )
+}
+
 // Stage catalog with mute / unmute: work items skip a muted stage (recorded as Skipped, 0 time)
 function StagesManager({ cfg, reload }) {
   const [open, setOpen] = useState(false)
@@ -408,6 +438,7 @@ function WorkItemTable({ cfg, reload }) {
         </table>
       </div>
       <StagesManager cfg={cfg} reload={reload} />
+      <AnalyticsPanel />
       <RouterEditor />
     </>
   )

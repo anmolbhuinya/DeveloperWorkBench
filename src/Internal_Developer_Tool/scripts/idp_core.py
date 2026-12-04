@@ -29705,6 +29705,40 @@ done
             return max(0, int((b - a).total_seconds() // 60))
         except Exception: return None
 
+    @app.route("/api/project-management/ei/analytics", methods=["GET"])
+    def api_ei_analytics():
+        """Time per stage (started -> completed, minutes) over all work items, per workflow: count, mean, median, min, max.
+        Muted stages count as 0; a workflow's figure is the time of the finished stages of one work item."""
+        import statistics as _stat
+        types, stages, wfs = _ei_config()
+        names = {s_["id"]: s_["name"] for s_ in stages}
+        data = {}                                   # wid -> {"items": [totals], "stages": {sid: [minutes]}, "muted": {sid: n}}
+        if EI_DATA.is_dir():
+            for d in sorted(EI_DATA.glob("*/*")):
+                if not (d.is_dir() and _EI_KEY.match(d.name) and (d / "workflow.xlsx").exists()): continue
+                try: st = _ei_load_state(d)
+                except Exception: continue
+                wid = st["meta"].get("Workflow ID", "")
+                w = data.setdefault(wid, {"items": [], "stages": {}, "muted": {}})
+                total, any_done = 0, False
+                for sid, s_ in st["stages"].items():
+                    if s_.get("status") not in ("Completed", "Skipped"): continue
+                    m = _ei_minutes(s_)
+                    if m is None: continue
+                    w["stages"].setdefault(sid, []).append(m)
+                    if s_.get("muted"): w["muted"][sid] = w["muted"].get(sid, 0) + 1
+                    total += m; any_done = True
+                if any_done: w["items"].append(total)
+        def stats(v):
+            return {"count": len(v), "mean": round(_stat.mean(v), 1), "median": round(_stat.median(v), 1), "min": min(v), "max": max(v)} if v else {"count": 0, "mean": None, "median": None, "min": None, "max": None}
+        out = []
+        for wf in wfs:
+            w = data.get(wf["id"], {"items": [], "stages": {}, "muted": {}})
+            out.append({"id": wf["id"], "name": wf["name"], "type": wf.get("type", ""), "items": len(w["items"]), "workflow": stats(w["items"]),
+                        "stages": [{"id": sid, "name": names.get(sid, sid), "muted": sid in {x["id"] for x in stages if x.get("muted")}, "muted_count": w["muted"].get(sid, 0), **stats(w["stages"].get(sid, []))}
+                                   for sid in wf["stages"]]})
+        return jsonify({"ok": True, "workflows": out})
+
     def _ei_item_payload(typ, key):
         types, stages, wfs = _ei_config()
         d = _ei_dir(typ, key)
