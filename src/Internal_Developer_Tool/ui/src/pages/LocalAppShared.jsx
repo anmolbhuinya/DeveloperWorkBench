@@ -127,10 +127,17 @@ export function CurrentBranchPanel({ appName, icon, branch, branchLoad, branchEr
               <div className="meta-label">Release Branch</div>
               <span
                 className="badge badge-success"
-                title={branch.branch}
+                title={branch.set_branch || branch.branch}
                 style={{ fontSize: 13, maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'block' }}
-              >{branch.branch}</span>
+              >{branch.set_branch || branch.branch}</span>
             </div>
+            {branch.set_branch && branch.branch && branch.set_branch !== branch.branch && (
+              <div style={{ minWidth: 0, maxWidth: 260 }}>
+                <div className="meta-label">Checked-out Branch</div>
+                <span className="badge" title={branch.branch}
+                  style={{ fontSize: 13, maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'block' }}>{branch.branch}</span>
+              </div>
+            )}
             <Field label={`${appName ? appName.charAt(0).toUpperCase() + appName.slice(1) : 'Release'} Version`}><code>{branch.release_ver || '—'}</code></Field>
             {branch.env_type && <Field label="App Server">{branch.env_type}</Field>}
             <Field label="Repository">
