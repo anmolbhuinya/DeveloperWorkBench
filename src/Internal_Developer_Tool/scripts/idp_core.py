@@ -29215,7 +29215,8 @@ done
                         try: checks = _ei_json.loads(r[7]) if r[7] else {}
                         except Exception: checks = {}
                         st["stages"][str(r[1])] = {"status": str(r[3] or "Not Started"), "started": str(r[4] or ""), "completed": str(r[5] or ""),
-                                                   "updated": str(r[6] or ""), "checks": checks, "notes": "" if r[8] is None else str(r[8])}
+                                                   "updated": str(r[6] or ""), "checks": checks, "notes": "" if r[8] is None else str(r[8]),
+                                                   "muted": len(r) > 9 and str(r[9] or "").lower() == "yes"}
             if "notes" in wb.sheetnames:
                 st["notes"] = "\n".join("" if r[0] is None else str(r[0]) for r in wb["notes"].iter_rows(min_row=1, values_only=True))
         finally:
@@ -29231,14 +29232,52 @@ done
         ws.append(["Field", "Value"])
         for k, v in st["meta"].items(): ws.append([k, v])
         wss = wb.create_sheet("stages")
-        wss.append(["#", "Stage ID", "Stage", "Status", "Started", "Completed", "Updated", "Checklist", "Notes"])
+        wss.append(["#", "Stage ID", "Stage", "Status", "Started", "Completed", "Updated", "Checklist", "Notes", "Muted"])
         for i, sid in enumerate(wf_stages, 1):
             s = st["stages"].get(sid, {})
             wss.append([i, sid, names.get(sid, sid), s.get("status", "Not Started"), s.get("started", ""), s.get("completed", ""), s.get("updated", ""),
-                        _ei_json.dumps(s.get("checks") or {}), s.get("notes", "")])
+                        _ei_json.dumps(s.get("checks") or {}), s.get("notes", ""), "yes" if s.get("muted") else ""])
         wsn = wb.create_sheet("notes")
         for line in (st.get("notes") or "").split("\n"): wsn.append([line])
         wb.save(str(d / "workflow.xlsx"))
+
+    def _ei_sync_mutes(st, wf_stages, stages_cat):
+        """Muted catalog stages are skipped by every work item: status Skipped, started = completed (0 time), flagged muted.
+        Unmuting puts the stages that were skipped only because of the mute back to Not Started. Returns True when st changed."""
+        now = datetime.now().strftime("%Y-%m-%d %H:%M")
+        muted = {c["id"] for c in stages_cat if c.get("muted")}
+        changed = False
+        for sid in wf_stages:
+            s_ = st["stages"].get(sid)
+            if sid in muted:
+                if (s_ is None or s_.get("status", "Not Started") == "Not Started") and not (s_ or {}).get("notes"):
+                    st["stages"][sid] = {"status": "Skipped", "started": now, "completed": now, "updated": now, "checks": {}, "notes": "", "muted": True}; changed = True
+            elif s_ and s_.get("muted"):
+                if s_.get("status") == "Skipped": st["stages"][sid] = {"status": "Not Started", "started": "", "completed": "", "updated": now, "checks": s_.get("checks", {}), "notes": s_.get("notes", "")}
+                else: s_["muted"] = False
+                changed = True
+        return changed
+
+    def _ei_apply_mutes(d, st, wf_stages):
+        types, stages, wfs = _ei_config()
+        if _ei_sync_mutes(st, wf_stages, stages):
+            try:
+                with _ei_lock: _ei_save_state(d, st, wf_stages, {c["id"]: c["name"] for c in stages})
+            except PermissionError: pass
+        return st
+
+    @app.route("/api/project-management/ei/stage/<sid>/mute", methods=["POST"])
+    def api_ei_stage_mute(sid):
+        """Mute / unmute a catalog stage: work items skip a muted stage (recorded as Skipped with 0 time)."""
+        muted = bool((request.get_json() or {}).get("muted"))
+        types, stages, wfs = _ei_config()
+        c = next((x for x in stages if x["id"] == sid), None)
+        if not c: return jsonify({"ok": False, "error": "Unknown stage"}), 404
+        with _ei_lock:
+            if muted: c["muted"] = True
+            else: c.pop("muted", None)
+            _ei_write("stages.json", stages)
+        return jsonify({"ok": True, "stages": stages})
 
     def _ei_wf(wf_id):
         _t, _s, wfs = _ei_config()
@@ -29249,6 +29288,7 @@ done
         st = _ei_load_state(d)
         wf = _ei_wf(st["meta"].get("Workflow ID", ""))
         ids = (wf or {}).get("stages", [])
+        if ids: st = _ei_apply_mutes(d, st, ids)
         done = sum(1 for i in ids if st["stages"].get(i, {}).get("status") in ("Completed", "Skipped"))
         return {"key": key.upper(), "type": typ, "title": st["meta"].get("Title", ""), "workflow_id": st["meta"].get("Workflow ID", ""),
                 "workflow": st["meta"].get("Workflow", ""), "created": st["meta"].get("Created", ""), "done": done, "total": len(ids)}
@@ -29657,6 +29697,14 @@ done
             return jsonify({"ok": False, "error": err})
         return jsonify({"ok": True, "item": _ei_item_summary(typ, key)})
 
+    def _ei_minutes(s):
+        """Time a stage took (started -> completed); a muted stage takes 0."""
+        if s.get("muted"): return 0
+        try:
+            a = datetime.strptime(s.get("started", ""), "%Y-%m-%d %H:%M"); b = datetime.strptime(s.get("completed", ""), "%Y-%m-%d %H:%M")
+            return max(0, int((b - a).total_seconds() // 60))
+        except Exception: return None
+
     def _ei_item_payload(typ, key):
         types, stages, wfs = _ei_config()
         d = _ei_dir(typ, key)
@@ -29664,6 +29712,7 @@ done
         st = _ei_load_state(d)
         wf = next((w for w in wfs if w["id"] == st["meta"].get("Workflow ID", "")), None) or {"id": "", "name": st["meta"].get("Workflow", ""), "stages": list(st["stages"])}
         cat = {s["id"]: s for s in stages}
+        if wf.get("stages"): st = _ei_apply_mutes(d, st, wf["stages"])
         ana = {}
         try: ana = _ei_json.loads((d / "analysis.json").read_text(encoding="utf-8"))
         except Exception: pass
@@ -29681,7 +29730,8 @@ done
             s = st["stages"].get(sid, {})
             out.append({"id": sid, "n": i, "name": c["name"], "description": c.get("description", ""), "checklist": c.get("checklist", []),
                         "status": s.get("status", "Not Started"), "started": s.get("started", ""), "completed": s.get("completed", ""), "updated": s.get("updated", ""),
-                        "checks": s.get("checks", {}), "notes": s.get("notes", ""), "output": (ana.get(sid) or {}).get("output", "")})
+                        "checks": s.get("checks", {}), "notes": s.get("notes", ""), "output": (ana.get(sid) or {}).get("output", ""),
+                        "muted": bool(s.get("muted")), "minutes": _ei_minutes(s)})
         for o in out:
             o["branching"] = o["id"] in _EI_BRANCH_STAGES
             o["clone"] = o["id"] == "implement_clone"

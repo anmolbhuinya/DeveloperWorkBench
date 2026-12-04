@@ -75,6 +75,35 @@ const SPRINT_API = '/api/project-management/sprint'
 const APP_SLUG = { PAYOR: 'payor', CLASSIC: 'classic', CONNECTOR: 'connector', ENROLLMENT: 'enrollment', PIK: 'pik' }
 const small = { fontSize: 11, padding: '2px 9px' }
 
+// Stage catalog with mute / unmute: work items skip a muted stage (recorded as Skipped, 0 time)
+function StagesManager({ cfg, reload }) {
+  const [open, setOpen] = useState(false)
+  const [q, setQ] = useState('')
+  const toggle = async s => { await api(`${API}/stage/${s.id}/mute`, 'POST', { muted: !s.muted }); reload() }
+  const list = cfg.stages.filter(s => !q || s.name.toLowerCase().includes(q.toLowerCase()))
+  const nMuted = cfg.stages.filter(s => s.muted).length
+  return (
+    <div className="card" style={{ marginTop: 14 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }} onClick={() => setOpen(o => !o)}>
+        <b style={{ fontSize: 14 }}>{open ? '▾' : '▸'} Stages</b>
+        <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Mute a stage to skip it in every workflow (recorded as Skipped with 0 time){nMuted ? ` - ${nMuted} muted` : ''}</span>
+      </div>
+      {open && (
+        <div style={{ marginTop: 10 }}>
+          <input value={q} onChange={e => setQ(e.target.value)} placeholder="Filter stages…" style={{ ...field, width: 260, marginBottom: 8 }} />
+          <div style={{ maxHeight: 360, overflow: 'auto', border: '1px solid var(--border)', borderRadius: 6 }}>
+            {list.map(s => (
+              <div key={s.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '5px 10px', borderBottom: '1px solid var(--border)', fontSize: 12, opacity: s.muted ? 0.6 : 1 }}>
+                <span style={{ flex: 1, textDecoration: s.muted ? 'line-through' : 'none' }} title={s.description}>{s.name}</span>
+                {s.muted && <span style={{ fontSize: 11, color: '#8d6e63', fontWeight: 600 }}>MUTED</span>}
+                <button className="btn btn-sm" style={small} onClick={() => toggle(s)}>{s.muted ? '🔈 Unmute' : '🔇 Mute'}</button>
+              </div>))}
+          </div>
+        </div>)}
+    </div>
+  )
+}
+
 // Jira issue type -> work item type (project_config.xlsx, tab router): decides where a Sprint project lands
 function RouterEditor() {
   const [d, setD] = useState(null)
@@ -352,7 +381,7 @@ function ClonePanel({ d, itemKey, typ, reload }) {
 }
 
 // ── Work Item Intelligence table ─────────────────────────────────────────────────────────────────
-function WorkItemTable({ cfg }) {
+function WorkItemTable({ cfg, reload }) {
   const nav = useNavigate()
   const wfOf = id => (cfg.workflows.find(w => w.id === id) || {}).name
   return (
@@ -378,6 +407,7 @@ function WorkItemTable({ cfg }) {
           </tbody>
         </table>
       </div>
+      <StagesManager cfg={cfg} reload={reload} />
       <RouterEditor />
     </>
   )
@@ -594,6 +624,7 @@ function ItemWorkflow({ cfg, typeSlug, itemKey }) {
                 <span style={{ width: 24, height: 24, borderRadius: '50%', background: STATUS_CLR[s.status], color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, fontWeight: 700 }}>{s.status === 'Completed' ? '✓' : s.n}</span>
                 <span style={{ flex: 1, fontWeight: 600, fontSize: 13 }}>{s.name}</span>
                 {s.checklist.length > 0 && <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{s.checklist.filter(c => s.checks[c]).length}/{s.checklist.length}</span>}
+                {s.muted && <span title="Muted stage - skipped, takes 0 time" style={{ fontSize: 11, color: '#8d6e63', fontWeight: 600 }}>🔇 muted · 0 min</span>}
                 <Badge status={s.status} />
               </div>
               {i < d.stages.length - 1 && <div style={{ textAlign: 'center', color: 'var(--text-muted)', lineHeight: '18px' }}>↓</div>}
@@ -693,7 +724,7 @@ export default function EngineeringIntelligencePage() {
       {err && <div className="alert alert-error">{err}</div>}
       {!cfg ? (!err && <span className="spinner" />) : parts.length === 0 ? <Landing cfg={cfg} />
         : parts[0] !== 'work-items' ? <Landing cfg={cfg} />
-        : parts.length === 1 ? <WorkItemTable cfg={cfg} />
+        : parts.length === 1 ? <WorkItemTable cfg={cfg} reload={reload} />
         : parts.length === 2 ? <WorkflowHome cfg={cfg} reload={reload} typeSlug={parts[1]} />
         : <ItemWorkflow key={parts[1] + parts[2]} cfg={cfg} typeSlug={parts[1]} itemKey={parts[2].toUpperCase()} />}
     </div>
