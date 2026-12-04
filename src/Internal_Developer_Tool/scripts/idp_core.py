@@ -29117,6 +29117,7 @@ done
         _ei_stage("ui_impact", "UI Impact Analysis", "Screens, flows and messages affected."),
         _ei_stage("effort_estimation", "Effort Estimation", "Estimate (story points / days) with the assumptions behind it."),
         _ei_stage("implementation_plan", "Implementation Plan", "Ordered steps to implement, including review and deployment."),
+        _ei_stage("implementation", "Implementation", "Do the implementation of the story: branch, code changes, commits and decisions."),
         _ei_stage("test_case_generation", "Test Case Generation", "Test cases (positive, negative, edge) to write or run."),
         _ei_stage("implementation_tracking", "Implementation Tracking", "Progress of the implementation: branches, PRs, builds, open items."),
         _ei_stage("task_understanding", "Task Understanding", "What exactly the task asks for and why."),
@@ -29148,7 +29149,7 @@ done
             "implementation_strategy", "test_strategy", "recommendations"]},
         {"id": "story_analysis", "name": "Story Analysis & Implementation", "type": "Story", "builtin": True, "stages": [
             "requirement", "acceptance_criteria", "code_impact", "api_impact", "database_impact", "ui_impact", "effort_estimation",
-            "implementation_plan", "test_case_generation", "implementation_tracking", "recommendations"]},
+            "implementation_plan", "implementation", "test_case_generation", "implementation_tracking", "recommendations"]},
         {"id": "task_implementation", "name": "Task Implementation", "type": "Task", "builtin": True, "stages": [
             "task_understanding", "scope_analysis", "dependency", "implementation_breakdown", "development", "unit_testing", "validation", "completion_review"]},
         {"id": "bug_investigation", "name": "Bug Investigation & Fix", "type": "Bug", "builtin": True, "stages": [
@@ -29176,6 +29177,11 @@ done
             if stages is None: stages = _EI_STAGES; _ei_write("stages.json", stages)
             wfs = _ei_read("workflows.json", None)
             if wfs is None: wfs = _EI_WORKFLOWS; _ei_write("workflows.json", wfs)
+            if not any(s_["id"] == "implementation" for s_ in stages):                      # "Implementation" stage after "Implementation Plan"
+                stages = stages + [next(s_ for s_ in _EI_STAGES if s_["id"] == "implementation")]; _ei_write("stages.json", stages)
+            for w_ in wfs:
+                if w_["id"] == "story_analysis" and "implementation" not in w_["stages"] and "implementation_plan" in w_["stages"]:
+                    w_["stages"].insert(w_["stages"].index("implementation_plan") + 1, "implementation"); _ei_write("workflows.json", wfs)
             if not any(s_["id"] == "implement_clone" for s_ in stages):
                 stages = stages + _EI_CLONE_STAGES; _ei_write("stages.json", stages)
             if not any(w["id"] == "general_work_item" for w in wfs):
@@ -29255,7 +29261,7 @@ done
     EI_RULES  = EI_CFG / "repo_branch_rule.xlsx"
     _EI_ROUTER_COLS = ["Jira Issue Type", "Work Item Type", "Workflow ID"]
     _EI_RULE_COLS = ["JIRA Prefix", "Ticket Type", "Branch Prefix", "Branch Midfix", "Branch Postfix", "Application", "Default"]
-    _EI_BRANCH_STAGES = {"development", "fix_implementation", "implementation_tracking"}     # stages where development happens: repo / branch panel
+    _EI_BRANCH_STAGES = {"implementation", "development", "fix_implementation", "implementation_tracking"}     # stages where development happens: repo / branch panel
     _EI_ROUTER_DEFAULT = (
         [(t, "Epic", "epic_analysis") for t in ("Epic", "Team Epic")]
         + [(t, "Feature", "feature_analysis") for t in ("Feature", "Clone - Feature", "New Feature", "Enhancement", "Improvement")]
