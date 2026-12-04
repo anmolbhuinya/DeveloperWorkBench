@@ -33852,19 +33852,33 @@ sys.exit(out.channel.recv_exit_status())
         except Exception as e:
             return jsonify({"ok": False, "error": str(e), "developer": ""})
 
+    def _sprint_drop_project_rules():
+        """The repo / branch rules live in Engineering Intelligence (repo_branch_rule.xlsx): copy them over (first use of _ei_rules does that)
+        and remove the Project sheet from Sprint\Rules.xlsx."""
+        import openpyxl as _xl_dp
+        f = SPRINT_ROOT / "Rules.xlsx"
+        if not f.exists(): return
+        try:
+            wb = _xl_dp.load_workbook(str(f))
+            if "Project" in wb.sheetnames:
+                _ei_rules()
+                del wb["Project"]; wb.save(str(f))
+            wb.close()
+        except Exception: pass
+
     @app.route("/api/project-management/sprint/rules-all", methods=["GET"])
     def api_tm_sprint_rules_all():
         import openpyxl as _xl_ra
         RULES_FILE = SPRINT_ROOT / "Rules.xlsx"
+        _sprint_drop_project_rules()
         _SHEET_COLS = {
             "Sprint":  ["Rule", "Condition", "Unit", "Notes"],
-            "Project": ["JIRA Prefix", "Ticket Type", "Branch Prefix", "Branch Midfix", "Branch Postfix", "Application", "Default"],
         }
-        result = {"Sprint": [], "Project": []}
+        result = {"Sprint": []}
         if RULES_FILE.exists():
             try:
                 wb = _xl_ra.load_workbook(str(RULES_FILE), read_only=True, data_only=True)
-                for _sn in ("Sprint", "Project"):
+                for _sn in ("Sprint",):
                     if _sn in wb.sheetnames:
                         _ws = wb[_sn]
                         _all_rows = list(_ws.iter_rows(min_row=1, values_only=True))
@@ -33892,10 +33906,9 @@ sys.exit(out.channel.recv_exit_status())
         RULES_FILE = SPRINT_ROOT / "Rules.xlsx"
         _SHEET_COLS = {
             "Sprint":  ["Rule", "Condition", "Unit", "Notes"],
-            "Project": ["JIRA Prefix", "Ticket Type", "Branch Prefix", "Branch Midfix", "Branch Postfix", "Application", "Default"],
         }
         body  = request.get_json() or {}
-        rules = body.get("rules") or {}
+        rules = {k: v for k, v in (body.get("rules") or {}).items() if k == "Sprint"}      # Project rules are maintained in Engineering Intelligence
         try:
             wb = _xl_rs.load_workbook(str(RULES_FILE)) if RULES_FILE.exists() else _xl_rs.Workbook()
             if "Sheet" in wb.sheetnames and len(wb.sheetnames) == 1:
@@ -33915,6 +33928,7 @@ sys.exit(out.channel.recv_exit_status())
                         ws.cell(row=_ri, column=_ci).value = str(_r.get(_col, ""))
             wb.save(str(RULES_FILE))
             wb.close()
+            _sprint_drop_project_rules()
             return jsonify({"ok": True})
         except Exception as e:
             return jsonify({"ok": False, "error": str(e)})

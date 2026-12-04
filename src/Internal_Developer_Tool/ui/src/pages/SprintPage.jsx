@@ -3297,10 +3297,9 @@ export default function SprintPage() {
 
       {/* ── Configure Rules modal ────────────────────────────────────────── */}
       {showRulesConfig && (() => {
-        const RULE_TABS = ['Sprint', 'Project']
+        const RULE_TABS = ['Sprint']
         const RULE_COLS = {
           Sprint:  ['Rule', 'Condition', 'Unit', 'Notes'],
-          Project: ['JIRA Prefix', 'Ticket Type', 'Branch Prefix', 'Branch Midfix', 'Branch Postfix', 'Application', 'Default'],
         }
         const cols = RULE_COLS[rulesTab] || []
         const rows = configRules[rulesTab] || []
@@ -3312,7 +3311,7 @@ export default function SprintPage() {
           try {
             const d = await fetch(`${API}/rules-save`, {
               method: 'POST', headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ rules: { Sprint: configRules.Sprint, Project: configRules.Project } }),
+              body: JSON.stringify({ rules: { Sprint: configRules.Sprint } }),
             }).then(r => r.json())
             if (d.ok) setShowRulesConfig(false)
             else setRulesErr(d.error)
@@ -3324,14 +3323,14 @@ export default function SprintPage() {
 
         return (
           <div className="modal-overlay" onClick={() => setShowRulesConfig(false)}>
-            <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: rulesTab === 'Project' ? 960 : 620, width: '97vw' }}>
+            <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 620, width: '97vw' }}>
               <div className="modal-header">
                 <span className="modal-title">⚙ Configure Rules</span>
                 <button className="modal-close" onClick={() => setShowRulesConfig(false)}>✕</button>
               </div>
               <div className="modal-body">
                 {/* Sub-tabs */}
-                <div style={{ display: 'flex', gap: 2, borderBottom: '2px solid var(--border)', marginBottom: 16 }}>
+                <div style={{ display: RULE_TABS.length > 1 ? 'flex' : 'none', gap: 2, borderBottom: '2px solid var(--border)', marginBottom: 16 }}>
                   {RULE_TABS.map(t => (
                     <button key={t} onClick={() => setRulesTab(t)} style={{
                       padding: '6px 16px', fontSize: 13, fontWeight: rulesTab === t ? 700 : 400,
