@@ -321,7 +321,7 @@ export default function GenericLocalAppPage({
 
       {/* ── GP Run tab ── */}
       {resolvedTab === 'gp_run' && (
-        <GpRunTab autoNewRun={!!location.state?.newRun} app={appName === 'pik' ? 'PIK' : appName.charAt(0).toUpperCase() + appName.slice(1)} branch={branch?.branch} releaseBranch={branch?.branch} featureBranch={currentBranch || featureBranch} />
+        <GpRunTab autoNewRun={!!location.state?.newRun} app={appName === 'pik' ? 'PIK' : appName.charAt(0).toUpperCase() + appName.slice(1)} branch={branch?.branch} releaseBranch={branch?.set_branch || branch?.branch} featureBranch={currentBranch || featureBranch} />
       )}
 
       {/* ── App Config tab ── */}
