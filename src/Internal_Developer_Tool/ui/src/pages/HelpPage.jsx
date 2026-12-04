@@ -188,8 +188,10 @@ function Panel({ kind, title, noun, statuses, done, action }) {
                   style={{ cursor: 'pointer', border: 'none' }} disabled={busy}
                   title={`Click to mark ${it.status === done ? statuses[0] : done}`}
                   onClick={() => toggle(it)}>{it.status}</button>
+                <button className="btn btn-sm" disabled={busy || ix === 0} title="Move to top" onClick={() => move(it, 'top')}>⤒ Top</button>
                 <button className="btn btn-sm" disabled={busy || ix === 0} title="Move up" onClick={() => move(it, 'up')}>▲</button>
                 <button className="btn btn-sm" disabled={busy || ix === items.length - 1} title="Move down" onClick={() => move(it, 'down')}>▼</button>
+                <button className="btn btn-sm" disabled={busy || ix === items.length - 1} title="Move to bottom" onClick={() => move(it, 'bottom')}>⤓ Bottom</button>
               </div>
               {it.description && <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{it.description}</div>}
               <div style={{ display: 'flex', alignItems: 'center', marginTop: 6, gap: 6 }}>

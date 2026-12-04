@@ -37412,8 +37412,8 @@ sys.exit(out.channel.recv_exit_status())
         if not cfg:
             return jsonify({"ok": False, "error": "Unknown kind"}), 404
         direction = str((request.get_json(silent=True) or {}).get("dir", "")).lower()
-        if direction not in ("up", "down"):
-            return jsonify({"ok": False, "error": "dir must be up or down"}), 400
+        if direction not in ("up", "down", "top", "bottom"):
+            return jsonify({"ok": False, "error": "dir must be up, down, top or bottom"}), 400
         with _help_lock:
             wb, path = _help_load()
             ws = wb[cfg["sheet"]]
@@ -37421,6 +37421,16 @@ sys.exit(out.channel.recv_exit_status())
             idx = next((i for i, r in enumerate(rows) if str(r[0].value) == item_id), None)
             if idx is None:
                 return jsonify({"ok": False, "error": "Not found"}), 404
+            if direction in ("top", "bottom"):
+                vals = [[c.value for c in r] for r in rows]
+                vals.insert(0 if direction == "top" else len(vals), vals.pop(idx))
+                for r, v in zip(rows, vals):
+                    for c, x in zip(r, v): c.value = x
+                try:
+                    _help_save(wb, path)
+                except PermissionError:
+                    return jsonify({"ok": False, "error": "features_and_bugs.xlsx is open — close it and retry"}), 500
+                return jsonify({"ok": True})
             j = idx - 1 if direction == "up" else idx + 1
             if 0 <= j < len(rows):
                 a, b = rows[idx], rows[j]
