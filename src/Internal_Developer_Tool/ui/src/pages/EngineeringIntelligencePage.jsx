@@ -119,8 +119,9 @@ function RouterEditor() {
 }
 
 // Repo branch rules (repo_branch_rule.xlsx, tab rule): application and branch name pattern per Jira prefix / ticket type
-function RulesEditor({ onSaved }) {
+function RulesEditor({ onSaved, itemKey, issueType }) {
   const [d, setD] = useState(null)
+  const [all, setAll] = useState(false)
   const [rows, setRows] = useState([])
   const [msg, setMsg] = useState('')
   useEffect(() => { api(`${API}/branch-rules`).then(r => { if (r.ok) { setD(r); setRows(r.rows) } else setMsg(r.error) }) }, [])
@@ -131,21 +132,30 @@ function RulesEditor({ onSaved }) {
     setTimeout(() => setMsg(''), 3000)
   }
   if (!d) return msg ? <div className="alert alert-error">{msg}</div> : <span className="spinner" />
+  // only the rule(s) that apply to this work item: its JIRA prefix and issue type (the default rule of the prefix when the type has none)
+  const pre = String(itemKey || '').split('-')[0].toLowerCase(), ty = String(issueType || '').toLowerCase()
+  const lc = v => String(v || '').trim().toLowerCase()
+  const forPrefix = rows.map((r, i) => i).filter(i => !pre || !lc(rows[i]['JIRA Prefix']) || lc(rows[i]['JIRA Prefix']) === pre)
+  const byType = forPrefix.filter(i => ty && lc(rows[i]['Ticket Type']) === ty)
+  const relevant = new Set(byType.length ? byType : forPrefix.filter(i => lc(rows[i]['Default']) === 'yes'))
+  const filtered = !!itemKey && !all && relevant.size > 0
+  const shown = rows.map((r, i) => i).filter(i => !filtered || relevant.has(i))
   return (
     <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 10, marginTop: 8 }}>
       <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>Repo branch rules <span style={{ fontWeight: 400, color: 'var(--text-muted)' }}>— branch = Prefix + JIRA ID + Midfix + story title (snake_case) + Postfix</span></div>
       <div style={{ overflowX: 'auto' }}>
         <table style={{ borderCollapse: 'collapse', width: '100%' }}>
           <thead><tr>{[...d.cols, ''].map(h => <th key={h} style={th}>{h}</th>)}</tr></thead>
-          <tbody>{rows.map((r, i) => (
+          <tbody>{shown.map(i => { const r = rows[i]; return (
             <tr key={i}>{d.cols.map(c => <td key={c} style={{ ...td, padding: '4px 4px' }}>
               {c === 'Default' ? <select value={r[c]} onChange={e => set(i, c, e.target.value)} style={field}><option value=""></option><option>Yes</option></select>
                 : <input value={r[c] || ''} onChange={e => set(i, c, e.target.value)} style={{ ...field, width: c === 'Application' || c === 'Ticket Type' ? 110 : 90 }} />}</td>)}
-              <td style={{ ...td, padding: '4px 4px' }}><button className="btn btn-sm btn-danger" style={small} onClick={() => setRows(rs => rs.filter((_, j) => j !== i))}>✕</button></td></tr>))}</tbody>
+              <td style={{ ...td, padding: '4px 4px' }}><button className="btn btn-sm btn-danger" style={small} onClick={() => setRows(rs => rs.filter((_, j) => j !== i))}>✕</button></td></tr>) })}</tbody>
         </table>
       </div>
       <div style={{ display: 'flex', gap: 8, marginTop: 8, alignItems: 'center' }}>
-        <button className="btn btn-sm" onClick={() => setRows(rs => [...rs, Object.fromEntries(d.cols.map(c => [c, '']))])}>＋ Add rule</button>
+        <button className="btn btn-sm" onClick={() => setRows(rs => [...rs, { ...Object.fromEntries(d.cols.map(c => [c, ''])), ...(itemKey && !all ? { 'JIRA Prefix': String(itemKey).split('-')[0], 'Ticket Type': issueType || '' } : {}) }])}>＋ Add rule</button>
+        {itemKey && relevant.size > 0 && <button className="btn btn-sm" onClick={() => setAll(a => !a)}>{all ? 'Show only this ticket rule' : `Show all ${rows.length} rules`}</button>}
         <button className="btn btn-sm btn-primary" onClick={save}>Save rules</button>
         {msg && <span style={{ fontSize: 12, color: msg === 'Saved' ? '#2e7d32' : '#c62828' }}>{msg}</span>}
         <span style={{ fontSize: 11, color: 'var(--text-muted)', marginLeft: 'auto' }}>{d.file}</span>
@@ -208,7 +218,7 @@ function BranchPanel({ d, itemKey, reload }) {
         {pv && !pv.ok && <span style={{ color: '#c62828' }}>{pv.error}</span>}
         <button className="btn btn-sm" style={{ ...small, marginLeft: 'auto' }} onClick={() => setRules(r => !r)}>{rules ? 'Hide' : '⚙ Edit'} branch rules</button>
       </div>
-      {rules && <RulesEditor onSaved={loadPv} />}
+      {rules && <RulesEditor onSaved={loadPv} itemKey={itemKey} issueType={proj.issue_type} />}
 
       <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', margin: '10px 0 4px' }}>Existing branches</div>
       {proj.branches.length === 0 ? <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>No branch yet.</div> : proj.branches.map(([k, v]) => (
