@@ -529,6 +529,7 @@ function WorkflowHome({ cfg, reload, typeSlug }) {
   useEffect(() => { if (wfs.length && !wfs.some(w => w.id === wid)) setWid(wfs[0].id) }, [wfs.map(w => w.id).join()])
   if (!t) return <div className="alert alert-error">Unknown work item type.</div>
   const names = Object.fromEntries(cfg.stages.map(s => [s.id, s.name]))
+  const mutedIds = new Set(cfg.stages.filter(s => s.muted).map(s => s.id))
   const create = async () => {
     const d = await api(`${API}/item`, 'POST', { type: t.type, key, title, workflow_id: wid || wfs[0]?.id })
     if (!d.ok) { setErr(d.error); return }
@@ -549,13 +550,13 @@ function WorkflowHome({ cfg, reload, typeSlug }) {
               <button className="btn btn-sm btn-danger" onClick={async () => { if (window.confirm(`Delete workflow "${w.name}"? Existing work items keep their saved state.`)) { await api(`${API}/workflow/${w.id}`, 'DELETE'); reload() } }}>🗑</button></>}
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center', fontSize: 12 }}>
-            {w.stages.map((s, i) => <span key={i} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><span style={{ padding: '2px 8px', border: '1px solid var(--border)', borderRadius: 10, background: 'var(--surface)' }}>{i + 1}. {names[s] || s}</span>{i < w.stages.length - 1 && <span style={{ color: 'var(--text-muted)' }}>→</span>}</span>)}
+            {w.stages.map((s, i) => <span key={i} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><span title={mutedIds.has(s) ? 'Muted' : 'Active'} style={{ padding: '2px 8px', borderRadius: 10, ...(mutedIds.has(s) ? { border: '1px solid #bcaaa4', background: '#efebe9', color: '#8d6e63', textDecoration: 'line-through' } : { border: '1px solid #81c784', background: '#e8f5e9', color: '#2e7d32' }) }}>{i + 1}. {names[s] || s}</span>{i < w.stages.length - 1 && <span style={{ color: 'var(--text-muted)' }}>→</span>}</span>)}
           </div>
           {openWf === w.id && (
             <div style={{ marginTop: 8, border: '1px solid var(--border)', borderRadius: 6 }}>
               <div style={{ fontSize: 11, color: 'var(--text-muted)', padding: '4px 10px' }}>A muted stage is skipped (0 time) and not shown to the developer on any ticket.</div>
               {w.stages.map(sid => { const c = cfg.stages.find(x => x.id === sid) || { id: sid, name: sid }; return (
-                <div key={sid} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '4px 10px', borderTop: '1px solid var(--border)', fontSize: 12, opacity: c.muted ? 0.6 : 1 }}>
+                <div key={sid} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '4px 10px', borderTop: '1px solid var(--border)', fontSize: 12, background: c.muted ? '#efebe9' : '#e8f5e9', borderLeft: `4px solid ${c.muted ? '#bcaaa4' : '#43a047'}`, color: c.muted ? '#8d6e63' : '#2e7d32' }}>
                   <span style={{ flex: 1, textDecoration: c.muted ? 'line-through' : 'none' }}>{c.name}</span>
                   {c.muted && <span style={{ fontSize: 11, color: '#8d6e63', fontWeight: 600 }}>MUTED</span>}
                   <button className="btn btn-sm" style={small} onClick={async () => { await api(`${API}/stage/${sid}/mute`, 'POST', { muted: !c.muted }); reload() }}>{c.muted ? '🔈 Unmute' : '🔇 Mute'}</button>
