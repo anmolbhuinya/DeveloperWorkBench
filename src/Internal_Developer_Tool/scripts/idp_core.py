@@ -29301,7 +29301,7 @@ done
     EI_RULES  = EI_CFG / "repo_branch_rule.xlsx"
     _EI_ROUTER_COLS = ["Jira Issue Type", "Work Item Type", "Workflow ID"]
     _EI_RULE_COLS = ["JIRA Prefix", "Ticket Type", "Branch Prefix", "Branch Midfix", "Branch Postfix", "Application", "Default"]
-    _EI_BRANCH_STAGES = {"implementation", "development", "fix_implementation", "implementation_tracking"}     # stages where development happens: repo / branch panel
+    _EI_BRANCH_STAGES = {"implementation", "development", "fix_implementation", "implementation_tracking", "reproduction"}     # stages where development happens: repo / branch panel
     _EI_ROUTER_DEFAULT = (
         [(t, "Epic", "epic_analysis") for t in ("Epic", "Team Epic")]
         + [(t, "Feature", "feature_analysis") for t in ("Feature", "Clone - Feature", "New Feature", "Enhancement", "Improvement")]
@@ -29652,6 +29652,19 @@ done
             else: wfs.append({"id": wid, "name": name, "type": "Other", "builtin": False, "stages": ids})
             _ei_write("workflows.json", wfs)
         return jsonify({"ok": True, "workflows": wfs, "id": wid})
+
+    @app.route("/api/project-management/ei/workflow/<wid>/order", methods=["POST"])
+    def api_ei_workflow_order(wid):
+        """Rearrange the stages of any workflow (built-in or custom): same stages, new order."""
+        ids = [str(x) for x in ((request.get_json() or {}).get("stages") or [])]
+        types, stages, wfs = _ei_config()
+        with _ei_lock:
+            w = next((x for x in wfs if x["id"] == wid), None)
+            if not w: return jsonify({"ok": False, "error": "Unknown workflow"}), 404
+            if sorted(ids) != sorted(w["stages"]): return jsonify({"ok": False, "error": "Order must contain the same stages"})
+            w["stages"] = ids
+            _ei_write("workflows.json", wfs)
+        return jsonify({"ok": True, "workflows": wfs})
 
     @app.route("/api/project-management/ei/workflow/<wid>", methods=["DELETE"])
     def api_ei_workflow_delete(wid):

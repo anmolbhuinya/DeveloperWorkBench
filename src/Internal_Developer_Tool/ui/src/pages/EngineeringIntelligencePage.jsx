@@ -569,10 +569,12 @@ function WorkflowHome({ cfg, reload, typeSlug }) {
           {openWf === w.id && (
             <div style={{ marginTop: 8, border: '1px solid var(--border)', borderRadius: 6 }}>
               <div style={{ fontSize: 11, color: 'var(--text-muted)', padding: '4px 10px' }}>A muted stage is skipped (0 time) and not shown to the developer on any ticket.</div>
-              {w.stages.map(sid => { const c = cfg.stages.find(x => x.id === sid) || { id: sid, name: sid }; return (
+              {w.stages.map((sid, ix) => { const c = cfg.stages.find(x => x.id === sid) || { id: sid, name: sid }; return (
                 <div key={sid} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '4px 10px', borderTop: '1px solid var(--border)', fontSize: 12, background: c.muted ? '#efebe9' : '#e8f5e9', borderLeft: `4px solid ${c.muted ? '#bcaaa4' : '#43a047'}`, color: c.muted ? '#8d6e63' : '#2e7d32' }}>
                   <span style={{ flex: 1, textDecoration: c.muted ? 'line-through' : 'none' }}>{c.name}</span>
                   {c.muted && <span style={{ fontSize: 11, color: '#8d6e63', fontWeight: 600 }}>MUTED</span>}
+                  {[-1, 1].map(dir => <button key={dir} className="btn btn-sm" style={small} title={dir < 0 ? 'Move up' : 'Move down'} disabled={ix + dir < 0 || ix + dir >= w.stages.length}
+                    onClick={async () => { const a = [...w.stages]; [a[ix], a[ix + dir]] = [a[ix + dir], a[ix]]; await api(`${API}/workflow/${w.id}/order`, 'POST', { stages: a }); reload() }}>{dir < 0 ? '▲' : '▼'}</button>)}
                   <button className="btn btn-sm" style={small} onClick={async () => { await api(`${API}/stage/${sid}/mute`, 'POST', { muted: !c.muted }); reload() }}>{c.muted ? '🔈 Unmute' : '🔇 Mute'}</button>
                 </div>) })}
             </div>)}
