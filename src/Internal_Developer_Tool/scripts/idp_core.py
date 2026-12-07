@@ -29770,7 +29770,10 @@ done
             o["branching"] = o["id"] in _EI_BRANCH_STAGES
             o["clone"] = o["id"] == "implement_clone"
             o["assoc"] = o["id"] == "associate_clones"
-        return {"ok": True, "meta": st["meta"], "workflow": {"id": wf["id"], "name": wf["name"]}, "stages": out, "notes": st["notes"],
+        every = [{"id": o["id"], "name": o["name"]} for o in out]       # muted stages stay in the saved state but are hidden from the developer
+        out = [o for o in out if not (o["muted"] or (cat.get(o["id"], {}).get("muted") and o["status"] in ("Not Started", "Skipped")))]
+        for i, o in enumerate(out, 1): o["n"] = i
+        return {"ok": True, "meta": st["meta"], "workflow": {"id": wf["id"], "name": wf["name"]}, "stages": out, "all_stages": every, "notes": st["notes"],
                 "recommendations": rec, "artifacts": arts, "folder": str(d), "project": _ei_project(typ, key)}
 
     @app.route("/api/project-management/ei/item/<typ>/<key>", methods=["GET", "DELETE"])
@@ -29857,7 +29860,7 @@ done
                         st["stages"]["implement_clone"] = {"status": want, "started": c.get("started") or now, "completed": (c.get("completed") or now) if done else "",
                                                            "updated": now, "checks": c.get("checks", {}), "notes": c.get("notes", "")}
                         try:
-                            _ei_save_state(d, st, [s["id"] for s in p["stages"]], names)
+                            _ei_save_state(d, st, [s["id"] for s in p["all_stages"]], {s["id"]: s["name"] for s in p["all_stages"]})
                             ana = {}
                             try: ana = _ei_json.loads((d / "analysis.json").read_text(encoding="utf-8"))
                             except Exception: pass
@@ -29872,13 +29875,13 @@ done
         b = request.get_json() or {}
         p = _ei_item_payload(typ, key)
         if not p: return jsonify({"ok": False, "error": "Not found"}), 404
-        ids = [s["id"] for s in p["stages"]]
+        ids = [s["id"] for s in p["all_stages"]]
         if sid not in ids: return jsonify({"ok": False, "error": "Unknown stage"}), 404
         status = str(b.get("status") or "Not Started")
         if status not in _EI_STATUS: return jsonify({"ok": False, "error": "Invalid status"})
         d = _ei_dir(typ, key)
         now = datetime.now().strftime("%Y-%m-%d %H:%M")
-        names = {s["id"]: s["name"] for s in p["stages"]}
+        names = {s["id"]: s["name"] for s in p["all_stages"]}
         with _ei_lock:
             st = _ei_load_state(d)
             cur = st["stages"].get(sid, {})
@@ -29916,7 +29919,7 @@ done
         with _ei_lock:
             st = _ei_load_state(d)
             st["notes"] = str((request.get_json() or {}).get("notes") or "")[:200000]
-            try: _ei_save_state(d, st, [s["id"] for s in p["stages"]], {s["id"]: s["name"] for s in p["stages"]})
+            try: _ei_save_state(d, st, [s["id"] for s in p["all_stages"]], {s["id"]: s["name"] for s in p["all_stages"]})
             except PermissionError: return jsonify({"ok": False, "error": "workflow.xlsx is open in another program - close it and retry"})
         return jsonify(_ei_item_payload(typ, key))
 

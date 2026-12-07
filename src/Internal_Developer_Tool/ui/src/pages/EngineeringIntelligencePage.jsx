@@ -517,6 +517,7 @@ function WorkflowHome({ cfg, reload, typeSlug }) {
   const [key, setKey] = useState('')
   const [title, setTitle] = useState('')
   const [wid, setWid] = useState('')
+  const [openWf, setOpenWf] = useState('')
   const [err, setErr] = useState('')
   const [designer, setDesigner] = useState(null)       // null | {} (new) | workflow (edit)
   const isOther = t?.type === 'Other'
@@ -543,13 +544,23 @@ function WorkflowHome({ cfg, reload, typeSlug }) {
       {wfs.map(w => (
         <div key={w.id} className="card" style={{ marginBottom: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
-            <b style={{ fontSize: 14 }}>{w.name}</b>
+            <b style={{ fontSize: 14, cursor: 'pointer' }} title="Click to mute / unmute stages" onClick={() => setOpenWf(o => o === w.id ? '' : w.id)}>{openWf === w.id ? '▾' : '▸'} {w.name}</b>
             {isOther && <><button className="btn btn-sm" style={{ marginLeft: 'auto' }} onClick={() => setDesigner(w)}>✎ Edit</button>
               <button className="btn btn-sm btn-danger" onClick={async () => { if (window.confirm(`Delete workflow "${w.name}"? Existing work items keep their saved state.`)) { await api(`${API}/workflow/${w.id}`, 'DELETE'); reload() } }}>🗑</button></>}
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center', fontSize: 12 }}>
             {w.stages.map((s, i) => <span key={i} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><span style={{ padding: '2px 8px', border: '1px solid var(--border)', borderRadius: 10, background: 'var(--surface)' }}>{i + 1}. {names[s] || s}</span>{i < w.stages.length - 1 && <span style={{ color: 'var(--text-muted)' }}>→</span>}</span>)}
           </div>
+          {openWf === w.id && (
+            <div style={{ marginTop: 8, border: '1px solid var(--border)', borderRadius: 6 }}>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)', padding: '4px 10px' }}>A muted stage is skipped (0 time) and not shown to the developer on any ticket.</div>
+              {w.stages.map(sid => { const c = cfg.stages.find(x => x.id === sid) || { id: sid, name: sid }; return (
+                <div key={sid} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '4px 10px', borderTop: '1px solid var(--border)', fontSize: 12, opacity: c.muted ? 0.6 : 1 }}>
+                  <span style={{ flex: 1, textDecoration: c.muted ? 'line-through' : 'none' }}>{c.name}</span>
+                  {c.muted && <span style={{ fontSize: 11, color: '#8d6e63', fontWeight: 600 }}>MUTED</span>}
+                  <button className="btn btn-sm" style={small} onClick={async () => { await api(`${API}/stage/${sid}/mute`, 'POST', { muted: !c.muted }); reload() }}>{c.muted ? '🔈 Unmute' : '🔇 Mute'}</button>
+                </div>) })}
+            </div>)}
         </div>))}
 
       {isOther && !designer && <button className="btn btn-sm btn-primary" style={{ marginBottom: 12 }} onClick={() => setDesigner({})}>＋ Design a custom workflow</button>}
