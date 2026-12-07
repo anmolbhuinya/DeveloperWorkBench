@@ -35466,6 +35466,20 @@ sys.exit(out.channel.recv_exit_status())
             "app_name": display_name,
         })
 
+    def _jira_issue_type(jira_id):
+        """Jira issue type name of a ticket ('' when Jira cannot be reached) - used when the sprint sheet row has no Issue Type."""
+        try:
+            creds, _e = _jira_creds()
+            if not creds: return ""
+            import requests as _rq_it, urllib3 as _u3_it
+            from requests.auth import HTTPBasicAuth as _ba_it
+            _u3_it.disable_warnings()
+            r = _rq_it.get(f"{creds['base_url']}/rest/api/2/issue/{jira_id}", params={"fields": "issuetype"},
+                           auth=_ba_it(creds["email"], creds["api_token"]), headers={"Accept": "application/json"}, timeout=10, verify=False)
+            return str((r.json().get("fields", {}).get("issuetype") or {}).get("name") or "").strip() if r.status_code == 200 else ""
+        except Exception:
+            return ""
+
     @app.route("/api/project-management/sprint/project-preview", methods=["POST"])
     def api_tm_sprint_project_preview():
         import re as _re_pp
@@ -35475,6 +35489,7 @@ sys.exit(out.channel.recv_exit_status())
         issue_type = str(body.get("issue_type") or "").strip()
         if not jira_id:
             return jsonify({"ok": False, "error": "jira_id required"})
+        if not issue_type: issue_type = _jira_issue_type(jira_id)           # sprint row without Issue Type: ask Jira
         import openpyxl as _xl_pp
         try:
             rules = _ei_rules()
@@ -35558,6 +35573,7 @@ sys.exit(out.channel.recv_exit_status())
             "is_default": is_default,
             "project_exists": proj_exists,
             "ei": _ei_locate(jira_id, issue_type),
+            "issue_type": issue_type,
             "project_file": proj_file if proj_exists else None,
             "project_info": project_info if proj_exists else None,
             "next_branch_suggestion": next_branch_suggestion,
@@ -35759,6 +35775,7 @@ sys.exit(out.channel.recv_exit_status())
         release_date     = str(body.get("release_date")     or "").strip()
         if not _EI_KEY.match(jira_id):
             return jsonify({"ok": False, "error": "A valid jira_id is required"})
+        if not issue_type: issue_type = _jira_issue_type(jira_id)           # sprint row without Issue Type: ask Jira
         if _find_project_path(jira_id).exists():
             return jsonify({"ok": False, "error": f"Project {jira_id}.xlsx already exists"})
         typ, wid = _ei_route(issue_type)

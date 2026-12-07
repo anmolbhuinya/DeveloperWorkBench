@@ -761,7 +761,7 @@ function SprintDetail({ sprint: sprintProp, onBack, onRename }) {
       }).then(r => r.json())
       if (d.ok) {
         setProjectModal(prev => prev?.origIdx === origIdx ? {
-          ...prev, loading: false, branches: [d.branch_name], rule: d.rule, isDefault: d.is_default,
+          ...prev, loading: false, issueType: prev.issueType || d.issue_type || '', branches: [d.branch_name], rule: d.rule, isDefault: d.is_default,
           alreadyExists: d.project_exists, existingFile: d.project_file,
           projectInfo: d.project_info || {},
           ei: d.ei || null,
