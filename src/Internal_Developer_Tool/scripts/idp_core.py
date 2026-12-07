@@ -29676,6 +29676,14 @@ done
                     try: items.append(_ei_item_summary(typ, d.name))
                     except Exception: items.append({"key": d.name, "type": typ, "title": "", "workflow": "", "workflow_id": "", "created": "", "done": 0, "total": 0})
         items.sort(key=lambda x: x["created"], reverse=True)
+        cur = set()                                            # keys on a current-sprint board (Sprints\<team>\*.xlsx)
+        try:
+            for f in _pf_sprint_files():
+                if f["current"]:
+                    try: cur |= {r["key"].upper() for r in _pf_rows(f)}
+                    except Exception: pass
+        except Exception: pass
+        for it in items: it["current_sprint"] = it["key"].upper() in cur
         return jsonify({"ok": True, "items": items})
 
     @app.route("/api/project-management/ei/item", methods=["POST"])

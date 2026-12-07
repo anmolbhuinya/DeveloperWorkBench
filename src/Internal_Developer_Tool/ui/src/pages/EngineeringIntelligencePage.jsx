@@ -518,6 +518,7 @@ function WorkflowHome({ cfg, reload, typeSlug }) {
   const [title, setTitle] = useState('')
   const [wid, setWid] = useState('')
   const [openWf, setOpenWf] = useState('')
+  const [openG, setOpenG] = useState({})          // expanded quarter groups (collapsed by default)
   const [err, setErr] = useState('')
   const [designer, setDesigner] = useState(null)       // null | {} (new) | workflow (edit)
   const isOther = t?.type === 'Other'
@@ -530,6 +531,19 @@ function WorkflowHome({ cfg, reload, typeSlug }) {
   if (!t) return <div className="alert alert-error">Unknown work item type.</div>
   const names = Object.fromEntries(cfg.stages.map(s => [s.id, s.name]))
   const mutedIds = new Set(cfg.stages.filter(s => s.muted).map(s => s.id))
+  const qOf = c => { const m = /^(\d{4})-(\d{2})/.exec(c || ''); return m ? `Q${Math.ceil(+m[2] / 3)} ${m[1]}` : 'Undated' }
+  const nowQ = `Q${Math.ceil((new Date().getMonth() + 1) / 3)} ${new Date().getFullYear()}`
+  const groups = (() => {
+    const its = items || []
+    const g = [{ id: 'sprint', label: 'Current Sprint Work Items', always: true, items: its.filter(i => i.current_sprint) }]
+    const rest = its.filter(i => !i.current_sprint)
+    const qs = [...new Set(rest.map(i => qOf(i.created)))].filter(q => q !== nowQ)
+    const sortKey = q => { const m = /^Q(\d) (\d{4})$/.exec(q); return m ? +m[2] * 10 + +m[1] : 0 }
+    qs.sort((a, b) => sortKey(b) - sortKey(a))
+    g.push({ id: 'q-cur', label: `Current Quarter Work Items (${nowQ})`, items: rest.filter(i => qOf(i.created) === nowQ) })
+    qs.forEach(q => g.push({ id: 'q-' + q, label: `Previous Quarter Work Items (${q})`, items: rest.filter(i => qOf(i.created) === q) }))
+    return g
+  })()
   const create = async () => {
     const d = await api(`${API}/item`, 'POST', { type: t.type, key, title, workflow_id: wid || wfs[0]?.id })
     if (!d.ok) { setErr(d.error); return }
@@ -582,18 +596,28 @@ function WorkflowHome({ cfg, reload, typeSlug }) {
       <div className="card" style={{ overflowX: 'auto' }}>
         <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 6 }}>{t.type} work items {items ? `(${items.length})` : ''}</div>
         {items === null ? <span className="spinner" /> : items.length === 0 ? <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>None yet.</div> : (
-          <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-            <thead><tr>{['Key', 'Title', ...(wfs.length > 1 || isOther ? ['Workflow'] : []), 'Progress', 'Created', ''].map((h, i) => <th key={i} style={th}>{h}</th>)}</tr></thead>
-            <tbody>{items.map(it => (
-              <tr key={it.key}>
-                <td style={td}><button onClick={() => nav(`${BASE}/work-items/${typeSlug}/${it.key}`)} style={{ background: 'none', border: 'none', color: 'var(--primary)', textDecoration: 'underline', cursor: 'pointer', fontWeight: 600, padding: 0 }}>{it.key}</button></td>
-                <td style={td}>{it.title}</td>
-                {(wfs.length > 1 || isOther) && <td style={td}>{it.workflow}</td>}
-                <td style={td}><Progress done={it.done} total={it.total} /></td>
-                <td style={{ ...td, whiteSpace: 'nowrap' }}>{it.created}</td>
-                <td style={td}><button className="btn btn-sm btn-danger" onClick={() => del(it.key)}>🗑</button></td>
-              </tr>))}</tbody>
-          </table>)}
+          <>{groups.map(g => {
+            const open = g.always || !!openG[g.id]
+            return (
+              <div key={g.id} style={{ marginBottom: 8, border: '1px solid var(--border)', borderRadius: 6 }}>
+                <div onClick={() => !g.always && setOpenG(o => ({ ...o, [g.id]: !o[g.id] }))} style={{ padding: '6px 10px', fontWeight: 600, fontSize: 13, background: 'var(--surface2)', cursor: g.always ? 'default' : 'pointer' }}>
+                  {g.always ? '' : open ? '▾ ' : '▸ '}{g.label} ({g.items.length})
+                </div>
+                {open && (g.items.length === 0 ? <div style={{ fontSize: 12, color: 'var(--text-muted)', padding: '6px 10px' }}>None.</div> : (
+                  <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                    <thead><tr>{['Key', 'Title', ...(wfs.length > 1 || isOther ? ['Workflow'] : []), 'Progress', 'Created', ''].map((h, i) => <th key={i} style={th}>{h}</th>)}</tr></thead>
+                    <tbody>{g.items.map(it => (
+                      <tr key={it.key}>
+                        <td style={td}><button onClick={() => nav(`${BASE}/work-items/${typeSlug}/${it.key}`)} style={{ background: 'none', border: 'none', color: 'var(--primary)', textDecoration: 'underline', cursor: 'pointer', fontWeight: 600, padding: 0 }}>{it.key}</button></td>
+                        <td style={td}>{it.title}</td>
+                        {(wfs.length > 1 || isOther) && <td style={td}>{it.workflow}</td>}
+                        <td style={td}><Progress done={it.done} total={it.total} /></td>
+                        <td style={{ ...td, whiteSpace: 'nowrap' }}>{it.created}</td>
+                        <td style={td}><button className="btn btn-sm btn-danger" onClick={() => del(it.key)}>🗑</button></td>
+                      </tr>))}</tbody>
+                  </table>))}
+              </div>)
+          })}</>)}
       </div>
     </>
   )
