@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react'
+import { useState, useEffect, useCallback, useMemo, Fragment } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { FixVersionBlock } from './SprintPage'
 
@@ -356,6 +356,67 @@ function AssocPanel({ itemKey, typ }) {
   )
 }
 
+// Steps to reproduce (bug_reproduction_steps.xlsx in the reproduction stage folder): populate from the JIRA description and / or edit by hand
+function ReproSteps({ itemKey, typ }) {
+  const url = `${API}/item/${encodeURIComponent(typ)}/${itemKey}/repro-steps`
+  const [steps, setSteps] = useState(null)
+  const [msg, setMsg] = useState('')
+  const [busy, setBusy] = useState(false)
+  useEffect(() => { api(url).then(r => setSteps(r.ok ? r.steps : [])) }, [itemKey])
+  const save = async next => { setSteps(next); const r = await api(url, 'PUT', { steps: next }); if (!r.ok) setMsg(r.error) }
+  const fromJira = async () => {
+    setBusy(true); setMsg('')
+    const r = await api(url, 'POST', {})
+    setBusy(false)
+    if (r.ok) { setSteps(r.steps); setMsg(`Populated ${r.steps.length} step(s) from JIRA`) } else setMsg(r.error)
+  }
+  return (
+    <div style={{ border: '1px solid var(--border)', borderLeft: '4px solid #00838f', borderRadius: 8, padding: '10px 14px', margin: '12px 0', background: 'var(--surface)' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+        <b style={{ fontSize: 14 }}>🧪 Steps to reproduce</b>
+        <button className="btn btn-sm" style={{ marginLeft: 'auto' }} disabled={busy} onClick={fromJira}>{busy ? 'Reading JIRA…' : '⬇ Populate from JIRA'}</button>
+        <button className="btn btn-sm" onClick={() => save([...(steps || []), ''])}>＋ Add step</button>
+      </div>
+      {steps === null ? <span className="spinner" style={{ width: 12, height: 12, borderWidth: 1.5 }} /> : steps.length === 0 ? <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>No steps yet - populate from JIRA or add them manually.</div> :
+        steps.map((t, i) => (
+          <div key={i} style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 4 }}>
+            <span style={{ width: 22, fontSize: 12, color: 'var(--text-muted)' }}>{i + 1}.</span>
+            <input value={t} onChange={e => setSteps(steps.map((x, j) => j === i ? e.target.value : x))} onBlur={() => save(steps.filter(x => x.trim()))} style={{ ...field, flex: 1 }} />
+            <button className="btn btn-sm" style={{ ...small, color: '#c62828' }} onClick={() => save(steps.filter((_, j) => j !== i))}>Delete</button>
+          </div>))}
+      {msg && <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>{msg}</div>}
+    </div>
+  )
+}
+
+// Rules of one stage at workflow level (<stage name>_rules.xlsx), e.g. reproduction_analysis_rules.xlsx
+function StageRules({ sid, name }) {
+  const url = `${API}/stage/${sid}/rules`
+  const [rules, setRules] = useState(null)
+  const [file, setFile] = useState('')
+  const [msg, setMsg] = useState('')
+  useEffect(() => { api(url).then(r => { if (r.ok) { setRules(r.rules); setFile(r.file) } }) }, [sid])
+  const save = async () => { const r = await api(url, 'PUT', { rules }); setMsg(r.ok ? 'Saved' : r.error); if (r.ok) setRules(r.rules) }
+  return (
+    <div style={{ padding: '8px 10px', borderTop: '1px dashed var(--border)', background: 'var(--surface)' }}>
+      <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 4 }}>{name} rules - stored in <code>{file}</code></div>
+      {rules === null ? <span className="spinner" style={{ width: 12, height: 12, borderWidth: 1.5 }} /> : <>
+        {rules.length === 0 && <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>No rules defined for this stage yet.</div>}
+        {rules.map((r, i) => (
+          <div key={i} style={{ display: 'flex', gap: 6, marginBottom: 4 }}>
+            <input value={r.rule} onChange={e => setRules(rules.map((x, j) => j === i ? { ...x, rule: e.target.value } : x))} placeholder="Rule" style={{ ...field, width: 240 }} />
+            <input value={r.value} onChange={e => setRules(rules.map((x, j) => j === i ? { ...x, value: e.target.value } : x))} placeholder="Value" style={{ ...field, flex: 1 }} />
+            <button className="btn btn-sm" style={{ ...small, color: '#c62828' }} onClick={() => setRules(rules.filter((_, j) => j !== i))}>✕</button>
+          </div>))}
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <button className="btn btn-sm" onClick={() => setRules([...rules, { rule: '', value: '' }])}>＋ Rule</button>
+          <button className="btn btn-sm btn-primary" onClick={save}>Save rules</button>
+          {msg && <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{msg}</span>}
+        </div></>}
+    </div>
+  )
+}
+
 function ClonePanel({ d, itemKey, typ, reload }) {
   const proj = d.project
   const [pv, setPv] = useState(null)
@@ -518,6 +579,7 @@ function WorkflowHome({ cfg, reload, typeSlug }) {
   const [title, setTitle] = useState('')
   const [wid, setWid] = useState('')
   const [openWf, setOpenWf] = useState('')
+  const [rulesFor, setRulesFor] = useState('')
   const [openG, setOpenG] = useState({})          // expanded quarter groups (collapsed by default)
   const [err, setErr] = useState('')
   const [designer, setDesigner] = useState(null)       // null | {} (new) | workflow (edit)
@@ -570,13 +632,14 @@ function WorkflowHome({ cfg, reload, typeSlug }) {
             <div style={{ marginTop: 8, border: '1px solid var(--border)', borderRadius: 6 }}>
               <div style={{ fontSize: 11, color: 'var(--text-muted)', padding: '4px 10px' }}>A muted stage is skipped (0 time) and not shown to the developer on any ticket.</div>
               {w.stages.map((sid, ix) => { const c = cfg.stages.find(x => x.id === sid) || { id: sid, name: sid }; return (
-                <div key={sid} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '4px 10px', borderTop: '1px solid var(--border)', fontSize: 12, background: c.muted ? '#efebe9' : '#e8f5e9', borderLeft: `4px solid ${c.muted ? '#bcaaa4' : '#43a047'}`, color: c.muted ? '#8d6e63' : '#2e7d32' }}>
+                <Fragment key={sid}><div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '4px 10px', borderTop: '1px solid var(--border)', fontSize: 12, background: c.muted ? '#efebe9' : '#e8f5e9', borderLeft: `4px solid ${c.muted ? '#bcaaa4' : '#43a047'}`, color: c.muted ? '#8d6e63' : '#2e7d32' }}>
                   <span style={{ flex: 1, textDecoration: c.muted ? 'line-through' : 'none' }}>{c.name}</span>
                   {c.muted && <span style={{ fontSize: 11, color: '#8d6e63', fontWeight: 600 }}>MUTED</span>}
                   {[-1, 1].map(dir => <button key={dir} className="btn btn-sm" style={small} title={dir < 0 ? 'Move up' : 'Move down'} disabled={ix + dir < 0 || ix + dir >= w.stages.length}
                     onClick={async () => { const a = [...w.stages]; [a[ix], a[ix + dir]] = [a[ix + dir], a[ix]]; await api(`${API}/workflow/${w.id}/order`, 'POST', { stages: a }); reload() }}>{dir < 0 ? '▲' : '▼'}</button>)}
                   <button className="btn btn-sm" style={small} onClick={async () => { await api(`${API}/stage/${sid}/mute`, 'POST', { muted: !c.muted }); reload() }}>{c.muted ? '🔈 Unmute' : '🔇 Mute'}</button>
-                </div>) })}
+                  <button className="btn btn-sm" style={small} onClick={() => setRulesFor(r => r === `${w.id}/${sid}` ? '' : `${w.id}/${sid}`)}>⚙ Configure</button>
+                </div>{rulesFor === `${w.id}/${sid}` && <StageRules sid={sid} name={c.name} />}</Fragment>) })}
             </div>)}
         </div>))}
 
@@ -661,6 +724,7 @@ function ItemWorkflow({ cfg, typeSlug, itemKey }) {
         <span style={{ fontWeight: 700, fontSize: 20 }}>{d.meta.Key}</span>
         <span style={{ fontSize: 14 }}>{d.meta.Title}</span>
         <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{d.workflow.name} · {t.type}</span>
+        <button className="btn btn-sm" title={d.folder} onClick={() => api(`${API}/item/${t.type}/${itemKey}/open`, 'POST', {})}>📂 Open project location</button>
         <span style={{ marginLeft: 'auto' }}><Progress done={done} total={d.stages.length} /></span>
       </div>
       {d.project && (
@@ -710,6 +774,12 @@ function ItemWorkflow({ cfg, typeSlug, itemKey }) {
           </div>
           <div style={{ fontWeight: 700, fontSize: 16 }}>{stage.n}. {stage.name}</div>
           <div style={{ fontSize: 12, color: 'var(--text-muted)', margin: '4px 0 10px' }}>{stage.description}</div>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8, flexWrap: 'wrap' }}>
+            <button className="btn btn-sm" title={stage.folder} onClick={() => api(`${API}/item/${t.type}/${itemKey}/open`, 'POST', { stage: stage.id })}>📂 Open stage location</button>
+            <button className="btn btn-sm" onClick={async () => { const r = await api(`${API}/item/${t.type}/${itemKey}/stage/${stage.id}/publish`, 'POST', {}); if (apply(r)) flash('Published to JIRA as a comment') }}>⬆ Publish to JIRA</button>
+            {stage.published?.length > 0 && <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Published {stage.published.length}× · last {stage.published[stage.published.length - 1].at}</span>}
+          </div>
+          {stage.id === 'reproduction' && <ReproSteps itemKey={itemKey} typ={t.type} />}
           {stage.assoc && <AssocPanel itemKey={itemKey} typ={t.type} />}
           {stage.clone && <ClonePanel d={d} itemKey={itemKey} typ={t.type} reload={() => api(`${API}/item/${t.type}/${itemKey}`).then(apply)} />}
           {stage.branching && <BranchPanel d={d} itemKey={itemKey} reload={() => api(`${API}/item/${t.type}/${itemKey}`).then(apply)} />}
@@ -732,7 +802,7 @@ function ItemWorkflow({ cfg, typeSlug, itemKey }) {
 
       {tab === 'state' && (
         <div className="card" style={{ overflowX: 'auto' }}>
-          <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 8 }}>Saved in <code>{d.folder}</code>: <code>workflow.xlsx</code> (stages, notes), <code>analysis.json</code>, <code>recommendations.json</code>, <code>artifacts\</code></div>
+          <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 8 }}>Saved in <code>{d.folder}</code>: <code>{itemKey}_workflow.xlsx</code> (workflow, stages, stage detail, notes), one folder per stage, <code>analysis.json</code>, <code>recommendations.json</code>, <code>artifacts\</code></div>
           <table style={{ width: '100%', borderCollapse: 'collapse' }}>
             <thead><tr>{['#', 'Stage', 'Status', 'Started', 'Completed', 'Updated'].map(h => <th key={h} style={th}>{h}</th>)}</tr></thead>
             <tbody>{d.stages.map((s, i) => (

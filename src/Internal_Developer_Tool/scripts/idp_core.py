@@ -29196,13 +29196,65 @@ done
                 types = [t_ for t_ in types if t_["type"] != "Other"] + [_EI_RSM_TYPE] + [t_ for t_ in types if t_["type"] == "Other"]; _ei_write("work_item_types.json", types)
         return types, stages, wfs
 
+    def _ei_wf_path(d):
+        """<KEY>_workflow.xlsx of a project folder (a legacy workflow.xlsx is renamed on first use)."""
+        new, old = d / f"{d.name}_workflow.xlsx", d / "workflow.xlsx"
+        if old.exists() and not new.exists():
+            try: old.rename(new)
+            except OSError: return old
+        return new
+
+    def _ei_migrate():
+        """Move legacy <Type>\\<KEY> folders under <Type>\\<year>\\<Qn>\\<KEY> (year / quarter of the project's Created date)."""
+        import shutil as _sh
+        if not EI_DATA.is_dir(): return
+        for td in EI_DATA.iterdir():
+            if not td.is_dir(): continue
+            for d in list(td.iterdir()):
+                if not (d.is_dir() and _EI_KEY.match(d.name)): continue
+                try:
+                    wf = _ei_wf_path(d)
+                    created = ""
+                    if wf.exists(): created = _ei_load_state(d)["meta"].get("Created", "")
+                    try: dt = datetime.strptime(created[:10], "%Y-%m-%d")
+                    except Exception: dt = datetime.fromtimestamp(d.stat().st_mtime)
+                    tgt = td / str(dt.year) / f"Q{(dt.month - 1) // 3 + 1}" / d.name
+                    if not tgt.exists():
+                        tgt.parent.mkdir(parents=True, exist_ok=True)
+                        _sh.move(str(d), str(tgt))
+                except Exception: pass
+
+    def _ei_all_dirs(typ=None):
+        """[(type, project folder)] of every project - <Type>\\<year>\\<Qn>\\<KEY>."""
+        _ei_migrate()
+        if not EI_DATA.is_dir(): return []
+        return [(p.parents[2].name, p) for p in sorted(EI_DATA.glob(f"{typ or '*'}/*/Q?/*")) if p.is_dir() and _EI_KEY.match(p.name)]
+
     def _ei_dir(typ, key):
-        return EI_DATA / typ / key.upper()
+        key = key.upper()
+        for t_, p in _ei_all_dirs(typ):
+            if p.name == key: return p
+        now = datetime.now()
+        return EI_DATA / typ / str(now.year) / f"Q{(now.month - 1) // 3 + 1}" / key
+
+    def _ei_stage_files(d, sid, name, s, output):
+        """Back a stage's notes / output into <project>\\<stage id>\\ (notes.md, output.md)."""
+        try:
+            sd = _ei_stage_dir(d, sid)
+            (sd / "notes.md").write_text(f"# {name}\n\nStatus: {s.get('status', '')}\n\n{s.get('notes', '')}\n", encoding="utf-8")
+            if output is not None: (sd / "output.md").write_text(output, encoding="utf-8")
+        except OSError: pass
+
+    def _ei_stage_dir(d, sid):
+        """Folder of one stage inside the project folder (stage artifacts such as notes live here)."""
+        p = d / sid
+        p.mkdir(parents=True, exist_ok=True)
+        return p
 
     def _ei_load_state(d):
         import openpyxl as _xl
         st = {"meta": {}, "stages": {}, "notes": ""}
-        f = d / "workflow.xlsx"
+        f = _ei_wf_path(d)
         if not f.exists(): return st
         wb = _xl.load_workbook(str(f), data_only=True)
         try:
@@ -29216,12 +29268,17 @@ done
                         except Exception: checks = {}
                         st["stages"][str(r[1])] = {"status": str(r[3] or "Not Started"), "started": str(r[4] or ""), "completed": str(r[5] or ""),
                                                    "updated": str(r[6] or ""), "checks": checks, "notes": "" if r[8] is None else str(r[8]),
-                                                   "muted": len(r) > 9 and str(r[9] or "").lower() == "yes"}
+                                                   "muted": len(r) > 9 and str(r[9] or "").lower() == "yes",
+                                                   "published": _ei_pub_load(r[10]) if len(r) > 10 else []}
             if "notes" in wb.sheetnames:
                 st["notes"] = "\n".join("" if r[0] is None else str(r[0]) for r in wb["notes"].iter_rows(min_row=1, values_only=True))
         finally:
             wb.close()
         return st
+
+    def _ei_pub_load(v):
+        try: return _ei_json.loads(v) if v else []
+        except Exception: return []
 
     def _ei_save_state(d, st, wf_stages, names):
         """workflow.xlsx: sheets workflow (key/value), stages (one row per stage, in workflow order), notes."""
@@ -29229,17 +29286,29 @@ done
         d.mkdir(parents=True, exist_ok=True)
         wb = _xl.Workbook()
         ws = wb.active; ws.title = "workflow"
+        import hashlib as _hl
+        st["meta"]["Workflow Version"] = "1." + _hl.md5(",".join(wf_stages).encode()).hexdigest()[:6]       # changes when stages are added / removed / rearranged
         ws.append(["Field", "Value"])
         for k, v in st["meta"].items(): ws.append([k, v])
         wss = wb.create_sheet("stages")
-        wss.append(["#", "Stage ID", "Stage", "Status", "Started", "Completed", "Updated", "Checklist", "Notes", "Muted"])
+        wss.append(["#", "Stage ID", "Stage", "Status", "Started", "Completed", "Updated", "Checklist", "Notes", "Muted", "JIRA Published"])
         for i, sid in enumerate(wf_stages, 1):
             s = st["stages"].get(sid, {})
             wss.append([i, sid, names.get(sid, sid), s.get("status", "Not Started"), s.get("started", ""), s.get("completed", ""), s.get("updated", ""),
-                        _ei_json.dumps(s.get("checks") or {}), s.get("notes", ""), "yes" if s.get("muted") else ""])
+                        _ei_json.dumps(s.get("checks") or {}), s.get("notes", ""), "yes" if s.get("muted") else "", _ei_json.dumps(s.get("published") or []) if s.get("published") else ""])
+        try: ana = _ei_json.loads((d / "analysis.json").read_text(encoding="utf-8"))
+        except Exception: ana = {}
+        wsd = wb.create_sheet("stage_detail")                    # stage wise: everything captured for each stage + where its folder is
+        wsd.append(["Stage ID", "Stage", "Status", "Muted", "Started", "Completed", "Checklist (done / total)", "Output", "Notes", "JIRA comments published", "Stage folder"])
+        for sid in wf_stages:
+            s = st["stages"].get(sid, {})
+            ck = s.get("checks") or {}
+            wsd.append([sid, names.get(sid, sid), s.get("status", "Not Started"), "yes" if s.get("muted") else "no", s.get("started", ""), s.get("completed", ""),
+                        f"{sum(1 for v in ck.values() if v)} / {len(ck)}", str((ana.get(sid) or {}).get("output", ""))[:30000], str(s.get("notes", ""))[:30000],
+                        "; ".join(p.get("at", "") for p in (s.get("published") or [])), str(d / sid)])
         wsn = wb.create_sheet("notes")
         for line in (st.get("notes") or "").split("\n"): wsn.append([line])
-        wb.save(str(d / "workflow.xlsx"))
+        wb.save(str(d / f"{d.name}_workflow.xlsx"))
 
     def _ei_sync_mutes(st, wf_stages, stages_cat):
         """Muted catalog stages are skipped by every work item: status Skipped, started = completed (0 time), flagged muted.
@@ -29353,7 +29422,7 @@ done
 
     def _ei_sheet_write(path, sheet, cols, rows):
         import openpyxl as _xl
-        EI_CFG.mkdir(parents=True, exist_ok=True)
+        EI_CFG.mkdir(parents=True, exist_ok=True); path.parent.mkdir(parents=True, exist_ok=True)
         wb = _xl.load_workbook(str(path)) if path.exists() else _xl.Workbook()
         if sheet in wb.sheetnames: del wb[sheet]
         ws = wb.create_sheet(sheet, 0)
@@ -29415,9 +29484,8 @@ done
     def _ei_find_item(key):
         """(type, folder) of an existing work item by key, else (None, None)."""
         key = str(key).upper()
-        if EI_DATA.is_dir():
-            for d in EI_DATA.glob(f"*/{key}"):
-                if d.is_dir(): return d.parent.name, d
+        for t_, d in _ei_all_dirs():
+            if d.name == key: return t_, d
         return None, None
 
     def _ei_locate(key, issue_type=""):
@@ -29440,7 +29508,7 @@ done
         now = datetime.now().strftime("%Y-%m-%d %H:%M")
         try:
             with _ei_lock:
-                if not (d / "workflow.xlsx").exists():
+                if not _ei_wf_path(d).exists():
                     st = {"meta": {"Key": key.upper(), "Type": typ, "Workflow": wf["name"], "Workflow ID": wid, "Title": str(title or "")[:200], "Created": now}, "stages": {}, "notes": ""}
                     _ei_save_state(d, st, wf["stages"], names)
                     (d / "analysis.json").write_text("{}", encoding="utf-8")
@@ -29544,18 +29612,18 @@ done
         types, stages, wfs = _ei_config()
         names = {s_["id"]: s_["name"] for s_ in stages}
         done = []
-        if EI_DATA.is_dir():
-            for d in sorted(EI_DATA.glob("*/*")):
+        if True:
+            for t_, d in _ei_all_dirs():
                 key = d.name
-                if not (d.is_dir() and _EI_KEY.match(key) and (d / "workflow.xlsx").exists()): continue
+                if not _ei_wf_path(d).exists(): continue
                 try:
-                    proj = _ei_project(d.parent.name, key)
+                    proj = _ei_project(t_, key)
                     if not proj or not proj["issue_type"]: continue
                     typ, wid = _ei_route(proj["issue_type"])
                     st = _ei_load_state(d)
                     cur = st["meta"].get("Workflow ID", "")
                     wf = next((w for w in wfs if w["id"] == wid), None)
-                    if typ != d.parent.name or wid == cur or not wf: continue
+                    if typ != t_ or wid == cur or not wf: continue
                     old = next((w for w in wfs if w["id"] == cur), None)
                     if old and not old.get("builtin"): continue                 # a custom workflow was chosen on purpose
                     if any(v.get("status", "Not Started") != "Not Started" or v.get("notes") for v in st["stages"].values()) or st["notes"].strip(): continue
@@ -29681,11 +29749,10 @@ done
         typ = str(request.args.get("type") or "")
         types = [t["type"] for t in _ei_config()[0]]
         if typ not in types: return jsonify({"ok": False, "error": "Unknown work item type"})
-        base = EI_DATA / typ
         items = []
-        if base.is_dir():
-            for d in sorted(base.iterdir()):
-                if d.is_dir() and _EI_KEY.match(d.name):
+        if True:
+            for t_, d in _ei_all_dirs(typ):
+                if True:
                     try: items.append(_ei_item_summary(typ, d.name))
                     except Exception: items.append({"key": d.name, "type": typ, "title": "", "workflow": "", "workflow_id": "", "created": "", "done": 0, "total": 0})
         items.sort(key=lambda x: x["created"], reverse=True)
@@ -29709,7 +29776,7 @@ done
         wf = next((w for w in wfs if w["id"] == wid), None)
         if not wf: return jsonify({"ok": False, "error": "Unknown workflow"})
         d = _ei_dir(typ, key)
-        if (d / "workflow.xlsx").exists(): return jsonify({"ok": False, "error": f"{key} already exists under {typ}"})
+        if _ei_wf_path(d).exists(): return jsonify({"ok": False, "error": f"{key} already exists under {typ}"})
         names = {s["id"]: s["name"] for s in stages}
         now = datetime.now().strftime("%Y-%m-%d %H:%M")
         st = {"meta": {"Key": key, "Type": typ, "Workflow": wf["name"], "Workflow ID": wid, "Title": str(b.get("title") or "").strip()[:200], "Created": now}, "stages": {}, "notes": ""}
@@ -29734,9 +29801,9 @@ done
         types, stages, wfs = _ei_config()
         names = {s_["id"]: s_["name"] for s_ in stages}
         data = {}                                   # wid -> {"items": [totals], "stages": {sid: [minutes]}, "muted": {sid: n}}
-        if EI_DATA.is_dir():
-            for d in sorted(EI_DATA.glob("*/*")):
-                if not (d.is_dir() and _EI_KEY.match(d.name) and (d / "workflow.xlsx").exists()): continue
+        if True:
+            for t_, d in _ei_all_dirs():
+                if not _ei_wf_path(d).exists(): continue
                 try: st = _ei_load_state(d)
                 except Exception: continue
                 wid = st["meta"].get("Workflow ID", "")
@@ -29763,7 +29830,7 @@ done
     def _ei_item_payload(typ, key):
         types, stages, wfs = _ei_config()
         d = _ei_dir(typ, key)
-        if not (d / "workflow.xlsx").exists(): return None
+        if not _ei_wf_path(d).exists(): return None
         st = _ei_load_state(d)
         wf = next((w for w in wfs if w["id"] == st["meta"].get("Workflow ID", "")), None) or {"id": "", "name": st["meta"].get("Workflow", ""), "stages": list(st["stages"])}
         cat = {s["id"]: s for s in stages}
@@ -29786,7 +29853,7 @@ done
             out.append({"id": sid, "n": i, "name": c["name"], "description": c.get("description", ""), "checklist": c.get("checklist", []),
                         "status": s.get("status", "Not Started"), "started": s.get("started", ""), "completed": s.get("completed", ""), "updated": s.get("updated", ""),
                         "checks": s.get("checks", {}), "notes": s.get("notes", ""), "output": (ana.get(sid) or {}).get("output", ""),
-                        "muted": bool(s.get("muted")), "minutes": _ei_minutes(s)})
+                        "muted": bool(s.get("muted")), "minutes": _ei_minutes(s), "published": s.get("published", []), "folder": str(d / sid)})
         for o in out:
             o["branching"] = o["id"] in _EI_BRANCH_STAGES
             o["clone"] = o["id"] == "implement_clone"
@@ -29835,7 +29902,7 @@ done
         """Bug - Clone / Feature - Clone tickets associated with a Release Stabilization and Mechanics work item (associations.json in its folder)."""
         if typ not in [t["type"] for t in _ei_config()[0]] or not _EI_KEY.match(key): return jsonify({"ok": False, "error": "Unknown work item"}), 404
         d = _ei_dir(typ, key)
-        if not (d / "workflow.xlsx").exists(): return jsonify({"ok": False, "error": "Unknown work item"}), 404
+        if not _ei_wf_path(d).exists(): return jsonify({"ok": False, "error": "Unknown work item"}), 404
         f = d / "associations.json"
         try: items = _ei_json.loads(f.read_text(encoding="utf-8"))
         except Exception: items = []
@@ -29855,6 +29922,139 @@ done
             wf = _ei_load_state(ad)["meta"].get("Workflow", "") if at else ""
             out.append({**i, "ei_type": at or "", "ei_slug": (at or "").lower().replace(" ", "-"), "workflow": wf})
         return jsonify({"ok": True, "associations": out, "types": list(_EI_ASSOC_TYPES)})
+
+    # ── project / stage location, JIRA publish, reproduction steps, per-stage rules ──────────────────────
+    def _ei_open_path(p):
+        p = Path(p); p.mkdir(parents=True, exist_ok=True)
+        subprocess.Popen(["explorer", str(p)], creationflags=0x08000000)
+
+    @app.route("/api/project-management/ei/item/<typ>/<key>/open", methods=["POST"])
+    def api_ei_open(typ, key):
+        """Open the project folder (or one stage's folder with {stage}) in Explorer."""
+        if typ not in [t["type"] for t in _ei_config()[0]] or not _EI_KEY.match(key): return jsonify({"ok": False, "error": "Unknown work item"}), 404
+        d = _ei_dir(typ, key)
+        if not _ei_wf_path(d).exists(): return jsonify({"ok": False, "error": "Unknown work item"}), 404
+        sid = str((request.get_json() or {}).get("stage") or "")
+        if sid and not _ei_re.match(r"^[\w\-]+$", sid): return jsonify({"ok": False, "error": "Bad stage"})
+        try: _ei_open_path(d / sid if sid else d)
+        except Exception as ex: return jsonify({"ok": False, "error": str(ex)})
+        return jsonify({"ok": True, "path": str(d / sid if sid else d)})
+
+    @app.route("/api/project-management/ei/item/<typ>/<key>/stage/<sid>/publish", methods=["POST"])
+    def api_ei_stage_publish(typ, key, sid):
+        """Publish a stage (status, output, notes) as a comment on the JIRA ticket; logged in <KEY>_workflow.xlsx."""
+        if typ not in [t["type"] for t in _ei_config()[0]] or not _EI_KEY.match(key): return jsonify({"ok": False, "error": "Unknown work item"}), 404
+        p = _ei_item_payload(typ, key)
+        stg = next((x for x in (p or {}).get("stages", []) if x["id"] == sid), None)
+        if not stg: return jsonify({"ok": False, "error": "Unknown stage"}), 404
+        creds, err = _jira_creds()
+        if not creds: return jsonify({"ok": False, "error": err or "JIRA credentials are not configured"})
+        body = f"*{stg['n']}. {stg['name']}* - {stg['status']}\n" + (stg["output"].strip() + "\n" if stg["output"].strip() else "") + (("\nNotes:\n" + stg["notes"].strip()) if stg["notes"].strip() else "")
+        try:
+            import requests as _rq, urllib3 as _u3
+            from requests.auth import HTTPBasicAuth as _ba
+            _u3.disable_warnings()
+            r = _rq.post(f"{creds['base_url']}/rest/api/2/issue/{key.upper()}/comment", json={"body": body[:30000]},
+                         auth=_ba(creds["email"], creds["api_token"]), headers={"Accept": "application/json"}, timeout=20, verify=False)
+        except Exception as ex: return jsonify({"ok": False, "error": f"JIRA not reachable: {ex}"})
+        if r.status_code not in (200, 201): return jsonify({"ok": False, "error": f"JIRA returned {r.status_code}: {r.text[:200]}"})
+        d = _ei_dir(typ, key)
+        with _ei_lock:
+            st = _ei_load_state(d)
+            cur = st["stages"].setdefault(sid, {"status": "Not Started", "checks": {}, "notes": ""})
+            cur["published"] = (cur.get("published") or []) + [{"at": datetime.now().strftime("%Y-%m-%d %H:%M"), "comment_id": str(r.json().get("id", ""))}]
+            try: _ei_save_state(d, st, [x["id"] for x in p["all_stages"]], {x["id"]: x["name"] for x in p["all_stages"]})
+            except PermissionError: return jsonify({"ok": False, "error": "Comment posted, but the workflow file is open in another program"})
+        return jsonify(_ei_item_payload(typ, key))
+
+    EI_STAGE_RULES = EI_CFG / "stage_rules"
+    _EI_RULE_DEFAULTS = {"reproduction": [("Steps to Reproduce Title", "Steps to Reproduce")]}
+
+    def _ei_rules_file(sid):
+        """<stage name>_rules.xlsx e.g. reproduction_analysis_rules.xlsx - rules of a stage at workflow level."""
+        name = next((s_["name"] for s_ in _ei_config()[1] if s_["id"] == sid), None)
+        if name is None: return None
+        return EI_STAGE_RULES / (_ei_re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_") + "_rules.xlsx")
+
+    def _ei_rules_load(sid):
+        import openpyxl as _xl
+        f = _ei_rules_file(sid)
+        if f is None: return None, []
+        if not f.exists():
+            rows = [[k, v] for k, v in _EI_RULE_DEFAULTS.get(sid, [])]
+            _ei_sheet_write(f, "rules", ["Rule", "Value"], rows)
+        wb = _xl.load_workbook(str(f), data_only=True)
+        try: rows = [{"rule": str(r[0] or ""), "value": "" if r[1] is None else str(r[1])} for r in wb["rules"].iter_rows(min_row=2, values_only=True) if r and r[0]]
+        finally: wb.close()
+        return f, rows
+
+    @app.route("/api/project-management/ei/stage/<sid>/rules", methods=["GET", "PUT"])
+    def api_ei_stage_rules(sid):
+        f, rows = _ei_rules_load(sid)
+        if f is None: return jsonify({"ok": False, "error": "Unknown stage"}), 404
+        if request.method == "PUT":
+            rows = [{"rule": str(r.get("rule") or "").strip()[:100], "value": str(r.get("value") or "")[:2000]} for r in ((request.get_json() or {}).get("rules") or [])]
+            rows = [r for r in rows if r["rule"]]
+            try: _ei_sheet_write(f, "rules", ["Rule", "Value"], [[r["rule"], r["value"]] for r in rows])
+            except PermissionError: return jsonify({"ok": False, "error": f"{f.name} is open in another program - close it and retry"})
+        return jsonify({"ok": True, "rules": rows, "file": str(f)})
+
+    def _ei_steps_file(d): return _ei_stage_dir(d, "reproduction") / "bug_reproduction_steps.xlsx"
+
+    def _ei_steps_read(d):
+        import openpyxl as _xl
+        f = _ei_steps_file(d)
+        if not f.exists(): return []
+        wb = _xl.load_workbook(str(f), data_only=True)
+        try: return [str(r[1] or "") for r in wb.active.iter_rows(min_row=2, values_only=True) if r and r[1]]
+        finally: wb.close()
+
+    def _ei_steps_write(d, steps):
+        _ei_sheet_write(_ei_steps_file(d), "steps", ["#", "Step"], [[i, t] for i, t in enumerate(steps, 1)])
+
+    @app.route("/api/project-management/ei/item/<typ>/<key>/repro-steps", methods=["GET", "PUT", "POST"])
+    def api_ei_repro_steps(typ, key):
+        """Steps to reproduce (bug_reproduction_steps.xlsx in the reproduction stage folder). GET read, PUT replace, POST populate from the JIRA description."""
+        if typ not in [t["type"] for t in _ei_config()[0]] or not _EI_KEY.match(key): return jsonify({"ok": False, "error": "Unknown work item"}), 404
+        d = _ei_dir(typ, key)
+        if not _ei_wf_path(d).exists(): return jsonify({"ok": False, "error": "Unknown work item"}), 404
+        try:
+            if request.method == "PUT":
+                _ei_steps_write(d, [str(x).strip() for x in ((request.get_json() or {}).get("steps") or []) if str(x).strip()])
+            elif request.method == "POST":
+                creds, err = _jira_creds()
+                if not creds: return jsonify({"ok": False, "error": err or "JIRA credentials are not configured"})
+                import requests as _rq, urllib3 as _u3
+                from requests.auth import HTTPBasicAuth as _ba
+                _u3.disable_warnings()
+                r = _rq.get(f"{creds['base_url']}/rest/api/2/issue/{key.upper()}", params={"fields": "description"},
+                            auth=_ba(creds["email"], creds["api_token"]), headers={"Accept": "application/json"}, timeout=20, verify=False)
+                if r.status_code != 200: return jsonify({"ok": False, "error": f"JIRA returned {r.status_code}"})
+                desc = str((r.json().get("fields") or {}).get("description") or "")
+                steps = _ei_repro_parse(desc, _ei_rule_value("reproduction", "Steps to Reproduce Title", "Steps to Reproduce"))
+                if not steps: return jsonify({"ok": False, "error": "No steps found under the configured title in the JIRA description", "description": desc[:1500]})
+                _ei_steps_write(d, steps)
+        except PermissionError: return jsonify({"ok": False, "error": "bug_reproduction_steps.xlsx is open in another program - close it and retry"})
+        return jsonify({"ok": True, "steps": _ei_steps_read(d), "file": str(_ei_steps_file(d))})
+
+    def _ei_rule_value(sid, rule, default):
+        try: return next((r["value"] for r in _ei_rules_load(sid)[1] if r["rule"] == rule and r["value"].strip()), default)
+        except Exception: return default
+
+    def _ei_repro_parse(desc, title):
+        """Lines after the heading `title` (until the next heading / blank gap after steps), numbering and bullets stripped."""
+        lines = desc.replace("\r", "").split("\n")
+        t = title.strip().lower().rstrip(":")
+        i = next((n for n, l in enumerate(lines) if t in _ei_re.sub(r"[*_#:]|h\d\.", "", l).strip().lower() and len(l) < len(title) + 20), None)
+        if i is None: return []
+        steps = []
+        for l in lines[i + 1:]:
+            if not l.strip():
+                if steps: break
+                continue
+            if _ei_re.match(r"^\s*(h\d\.|#{1,6}\s|\*[A-Z][^*]{2,40}\*:?\s*$)", l) and not _ei_re.match(r"^\s*#\s", l): break      # next heading
+            steps.append(_ei_re.sub(r"^\s*(?:\d+[.)]|[#*\-\u2022])\s*", "", l).strip())
+        return [x for x in steps if x]
 
     @app.route("/api/project-management/ei/item/<typ>/<key>/clone-projects", methods=["GET"])
     def api_ei_clone_projects(typ, key):
@@ -29907,19 +30107,22 @@ done
             st = _ei_load_state(d)
             cur = st["stages"].get(sid, {})
             s = {"status": status, "started": cur.get("started", ""), "completed": cur.get("completed", ""), "updated": now,
-                 "checks": b.get("checks") if isinstance(b.get("checks"), dict) else cur.get("checks", {}), "notes": str(b.get("notes") if "notes" in b else cur.get("notes", ""))[:20000]}
+                 "checks": b.get("checks") if isinstance(b.get("checks"), dict) else cur.get("checks", {}), "notes": str(b.get("notes") if "notes" in b else cur.get("notes", ""))[:20000],
+                 "published": cur.get("published", [])}
             if status != "Not Started" and not s["started"]: s["started"] = now
             if status in ("Completed", "Skipped"): s["completed"] = s["completed"] or now
             else: s["completed"] = ""
             st["stages"][sid] = s
             try:
                 _ei_save_state(d, st, ids, names)
+                if "output" not in b: _ei_stage_files(d, sid, names.get(sid, sid), s, None)
                 if "output" in b:
                     ana = {}
                     try: ana = _ei_json.loads((d / "analysis.json").read_text(encoding="utf-8"))
                     except Exception: pass
                     ana[sid] = {"output": str(b.get("output") or "")[:200000], "updated": now}
                     (d / "analysis.json").write_text(_ei_json.dumps(ana, indent=2, ensure_ascii=False), encoding="utf-8")
+                    _ei_stage_files(d, sid, names.get(sid, sid), s, str(b.get("output") or ""))
                     if sid in ("recommendations", "fix_recommendation", "closure_summary"):
                         rec = []
                         try: rec = _ei_json.loads((d / "recommendations.json").read_text(encoding="utf-8"))
