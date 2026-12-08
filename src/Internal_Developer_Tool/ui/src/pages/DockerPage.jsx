@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import DockerExplorer, { ContextMenu } from '../components/DockerExplorer'
 
-function ConfirmModal({ message, detail, confirmLabel = 'Remove', onConfirm, onCancel }) {
+function ConfirmModal({ title = 'Confirm Removal', icon, message, detail, confirmLabel = 'Remove', onConfirm, onCancel }) {
   return (
     <div style={{
       position: 'fixed', inset: 0, zIndex: 9000,
@@ -15,7 +15,7 @@ function ConfirmModal({ message, detail, confirmLabel = 'Remove', onConfirm, onC
         border: '1px solid var(--border)',
       }}>
         <div style={{ fontSize: 18, fontWeight: 700, marginBottom: 8, color: 'var(--text-primary)' }}>
-          Confirm Removal
+          {icon && <span style={{ marginRight: 8 }}>{icon}</span>}{title}
         </div>
         <div style={{ fontSize: 14, color: 'var(--text-primary)', marginBottom: detail ? 6 : 20 }}>
           {message}
@@ -69,6 +69,7 @@ export default function DockerPage() {
   const [stateName,     setStateName]     = useState('')
   const [saving,        setSaving]        = useState(false)
   const [stateOp,       setStateOp]       = useState(null)
+  const [confirmStop,   setConfirmStop]   = useState(false)
   const [confirmRemove, setConfirmRemove] = useState(null)  // state name pending confirmation
   const [dockerRunning,        setDockerRunning]        = useState(null)  // null = unknown, true/false
   const [containerStats,       setContainerStats]       = useState(null)  // { total, running }
@@ -157,6 +158,16 @@ export default function DockerPage() {
 
   return (
     <div>
+      {confirmStop && (
+        <ConfirmModal
+          icon="⏻" title="Stop Docker Desktop"
+          message="Quit Docker Desktop and run wsl --shutdown?"
+          detail="All running containers and every WSL distribution will be stopped. Start Docker Desktop again when you need it."
+          confirmLabel="Stop Docker Desktop"
+          onConfirm={() => { setConfirmStop(false); runCmd('stopdocker') }}
+          onCancel={() => setConfirmStop(false)}
+        />
+      )}
       {confirmRemove && (
         <ConfirmModal
           message={`Remove saved state "${confirmRemove}"?`}
@@ -186,6 +197,10 @@ export default function DockerPage() {
                     Docker Desktop Running
                   </span>
                   {a.showDesc && <span style={{ fontSize: 12, color: 'var(--text-muted)', maxWidth: 340, lineHeight: 1.5 }}>{a.desc}</span>}
+                  <button title="Quits Docker Desktop, then runs wsl --shutdown" className="btn btn-danger" disabled={busy}
+                    onClick={() => setConfirmStop(true)}>
+                    {running === 'stopdocker' ? <><span className="spinner" style={{ width: 12, height: 12, borderWidth: 1.5, marginRight: 6 }} />Stopping…</> : 'Stop Docker Desktop & wsl --shutdown'}
+                  </button>
                 </div>
               ) : (
                 <div key={a.cmd} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>

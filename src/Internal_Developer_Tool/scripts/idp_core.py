@@ -7246,7 +7246,7 @@ def create_flask_app():
         return jsonify({"ok": True})
 
     # ── Docker API ────────────────────────────────────────────────────────────
-    _DOCKER_CMDS = {"startdocker", "setupservers", "startservers",
+    _DOCKER_CMDS = {"startdocker", "stopdocker", "setupservers", "startservers",
                     "stopservers", "restartservers", "restartonly", "deleteservers"}
 
     @app.route("/api/docker/states", methods=["GET"])
@@ -7371,6 +7371,31 @@ def create_flask_app():
         project = body.get("project", "").strip()
         if cmd not in _DOCKER_CMDS:
             return jsonify({"error": f"Unknown command: {cmd}"}), 400
+        if cmd == "stopdocker":                                   # quit Docker Desktop (graceful, then force until nothing is left), then shut WSL down
+            import subprocess as _sp, time as _tm
+            cf = 0x08000000
+            imgs = ["Docker Desktop.exe", "com.docker.backend.exe", "com.docker.build.exe", "com.docker.proxy.exe", "com.docker.dev-envs.exe",
+                    "com.docker.extensions.exe", "docker-sandbox.exe", "vpnkit.exe", "docker-agent.exe"]
+            def _alive():
+                r_ = _sp.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, creationflags=cf)
+                return sorted({i for i in imgs if f'"{i.lower()}"' in r_.stdout.lower()})
+            out = []
+            try:                                                  # Docker Desktop 4.37+: graceful stop
+                r = _sp.run(["docker", "desktop", "stop"], capture_output=True, text=True, timeout=60, creationflags=cf)
+                out.append("docker desktop stop: " + ("done" if r.returncode == 0 else (r.stderr or r.stdout).strip()[:200]))
+            except Exception as ex: out.append(f"docker desktop stop: skipped ({ex})")
+            for _ in range(8):                                    # force-kill whatever is left (Docker Desktop first so it cannot respawn the others)
+                left = _alive()
+                if not left: break
+                for img in left:
+                    _sp.run(["taskkill", "/F", "/T", "/IM", img], capture_output=True, text=True, creationflags=cf)
+                _tm.sleep(1.5)
+            left = _alive()
+            out.append("Docker Desktop processes: " + ("all stopped" if not left else "STILL RUNNING - " + ", ".join(left)))
+            r = _sp.run(["wsl", "--shutdown"], capture_output=True, creationflags=cf)
+            msg = (r.stderr or r.stdout or b"").decode("utf-16-le", errors="ignore").replace("\x00", "").strip() if r.returncode else "done"
+            out.append("wsl --shutdown: " + msg)
+            return jsonify({"ok": (not left) and r.returncode == 0, "output": "\n".join(out)})
         if project and cmd != 'startdocker':
             ok, out = _docker_project_cmd(cmd, project)
         else:
