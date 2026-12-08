@@ -67,9 +67,9 @@ const SECTIONS = [
     path: '/project-management',
     items: [
       { label: 'Sprint', path: '/project-management/sprint' },
-      { label: 'Resource And Skill', path: '/project-management/resource-skill' },
       { label: 'Engineering Intelligence', path: '/project-management/engineering-intelligence' },
       { label: 'Portfolio', path: '/project-management/portfolio' },
+      { label: 'Resource And Skill', path: '/project-management/resource-skill' },
     ],
   },
   {

@@ -29793,6 +29793,16 @@ done
         for it in items: it["current_sprint"] = it["key"].upper() in cur
         return jsonify({"ok": True, "items": items})
 
+    @app.route("/api/project-management/ei/lookup", methods=["GET"])
+    def api_ei_lookup():
+        """KEY -> {type, slug, workflow} of every existing Engineering Intelligence project (Sprint > My Stories links to them)."""
+        out = {}
+        for t_, d in _ei_all_dirs():
+            try: w = _ei_load_state(d)["meta"].get("Workflow", "")
+            except Exception: w = ""
+            out[d.name] = {"type": t_, "slug": t_.lower().replace(" ", "-"), "workflow": w}
+        return jsonify({"ok": True, "items": out})
+
     @app.route("/api/project-management/ei/item", methods=["POST"])
     def api_ei_item_create():
         b = request.get_json() or {}

@@ -609,6 +609,9 @@ function SprintDetail({ sprint: sprintProp, onBack, onRename }) {
 
   // Create Project modal state
   const [projectModal, setProjectModal] = useState(null)
+  // existing Engineering Intelligence projects (KEY -> workflow) - a story with one gets a workflow button before "+ Project"
+  const [eiMap, setEiMap] = useState({})
+  useEffect(() => { fetch('/api/project-management/ei/lookup').then(r => r.json()).then(d => { if (d.ok) setEiMap(d.items) }).catch(() => {}) }, [file])
 
   const toggleRow = (ri) => setExpandedRows(p => {
     const s = new Set(p); s.has(ri) ? s.delete(ri) : s.add(ri); return s
@@ -2306,6 +2309,11 @@ function SprintDetail({ sprint: sprintProp, onBack, onRename }) {
                       })}
                       {/* delete / create project */}
                       <td style={{ padding: '3px 6px', borderBottom: (expanded || projectModal?.origIdx === origIdx) ? 'none' : '1px solid var(--border)', textAlign: 'center', whiteSpace: 'nowrap' }}>
+                        {activeTab === MY_STORIES && eiMap[String(jiraCol >= 0 ? row[jiraCol] ?? '' : '').trim().toUpperCase()] && (() => {
+                          const e = eiMap[String(row[jiraCol]).trim().toUpperCase()]
+                          return <button onClick={() => navigate(`/project-management/engineering-intelligence/work-items/${e.slug}/${String(row[jiraCol]).trim().toUpperCase()}`)} title={`Open the workflow: ${e.workflow}`}
+                            style={{ fontSize:10, fontWeight:600, padding:'2px 6px', background:'rgba(21,101,192,0.08)', color:'#1565c0', border:'1px solid rgba(21,101,192,0.3)', borderRadius:3, cursor:'pointer', marginRight:3, whiteSpace:'nowrap' }}>⚙ Workflow</button>
+                        })()}
                         {activeTab === MY_STORIES && (
                           <button onClick={() => openProjectPreview(origIdx, row)} title="Create Project"
                             style={{ fontSize:10, fontWeight:600, padding:'2px 6px', background:'rgba(106,27,154,0.08)', color:'#6a1b9a', border:'1px solid rgba(106,27,154,0.25)', borderRadius:3, cursor:'pointer', marginRight:3, whiteSpace:'nowrap' }}
