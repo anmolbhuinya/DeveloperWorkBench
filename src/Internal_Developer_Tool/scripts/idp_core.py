@@ -20394,6 +20394,13 @@ done
         return jsonify({"ok": True, "path": str(p), "content": p.read_text(encoding="utf-8", errors="replace"),
                         "output": str(_appmap_home(app_name) / "tmp" / "appmap"), "lib": str(_appmap_lib())})
 
+    def _lp(p):
+        """Long-path safe Path: JUnit recordings are named after the test method and can pass Windows' 260 char limit (stat / open then fail)."""
+        p = Path(p)
+        if sys.platform == "win32" and len(str(p)) > 240 and not str(p).startswith("\\\\?\\"):
+            return Path("\\\\?\\" + str(p))
+        return p
+
     def _appmap_dirs(srcdir, app_name=None):
         root = Path(srcdir)
         _own = (_appmap_home(app_name) / "tmp" / "appmap") if app_name else None
@@ -20588,11 +20595,12 @@ done
             except ValueError: return str(f.relative_to(srcdir)).replace("\\", "/")
         for d in _appmap_dirs(srcdir, app_name):
             for f in d.rglob("*.appmap.json"):
-                files.append((f.stat().st_mtime, f))
+                try: files.append((_lp(f).stat().st_mtime, f))
+                except OSError: continue                 # an unreadable file must not break the whole list
         files.sort(key=lambda x: -x[0])
         import time as _t
         return jsonify({"ok": True, "srcdir": str(srcdir), "maps": [
-            {"file": _rel(f), "name": f.name.replace(".appmap.json", ""), "size": f.stat().st_size,
+            {"file": _rel(f), "name": f.name.replace(".appmap.json", ""), "size": _lp(f).stat().st_size,
              "modified": _t.strftime("%Y-%m-%d %H:%M", _t.localtime(m))} for m, f in files[:300]]})
 
     @app.route("/api/local-app/<app_name>/appmap/delete", methods=["POST"])
@@ -20616,14 +20624,14 @@ done
             if rel.startswith("dwb:"):
                 base = _home; rel = rel[4:]
             full = (base / rel).resolve()
-            if base.resolve() not in full.parents or not full.is_file():
+            if base.resolve() not in full.parents or not _lp(full).is_file():
                 return jsonify({"ok": False, "error": "File not found"}), 404
             targets = [full]
         n = 0
         _srv = _home / "tmp" / "appmap" / "server"
         for f in targets:
             try:
-                f.unlink(); n += 1
+                _lp(f).unlink(); n += 1
                 try: _appmap_container_rm(app_name, f.relative_to(_srv).as_posix())   # also drop it inside the container, or the next pull restores it
                 except ValueError: pass
             except Exception: pass
@@ -20642,8 +20650,9 @@ done
         if rel.startswith("dwb:"):
             _base = _appmap_home(app_name); rel = rel[4:]
         full = (_base / rel).resolve()
-        if _base.resolve() not in full.parents or not full.is_file():
+        if _base.resolve() not in full.parents or not _lp(full).is_file():
             return jsonify({"ok": False, "error": "File not found"}), 404
+        full = _lp(full)
         _mb = full.stat().st_size / 1048576
         if _mb > 250:
             return jsonify({"ok": False, "error": "This recording is %d MB, too large to visualise. Narrow 'packages:' / add 'exclude:' entries in appmap.yml (AppMap tab), delete this file and re-run the test." % _mb})
@@ -24149,6 +24158,11 @@ done
                     if operation == "start_debug": _karaf_debug[app_name] = "true"
                     elif operation == "start": _karaf_debug[app_name] = ""
                     start_cmd = f"export KARAF_DEBUG={_karaf_debug.get(app_name, '')}; '{karaf_home}/bin/start'"
+                    if operation != "stop":                      # AppMap: attach the agent to the Karaf JVM (EXTRA_JAVA_OPTS is appended, JAVA_OPTS would replace Karaf's heap defaults)
+                        try:
+                            _apf = _APPMAP_HOOK["prefix"](container, app_name) if "prefix" in _APPMAP_HOOK else ""
+                            if _apf: start_cmd = _apf.replace('export JAVA_OPTS="$JAVA_OPTS ', 'export EXTRA_JAVA_OPTS="$EXTRA_JAVA_OPTS ') + start_cmd
+                        except Exception: pass
                     lines = []
                     if operation in ("start", "start_debug"):
                         _docker_run(["docker", "start", container], timeout=30)
