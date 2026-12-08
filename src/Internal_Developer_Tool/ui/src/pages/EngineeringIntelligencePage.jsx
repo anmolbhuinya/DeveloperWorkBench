@@ -779,10 +779,10 @@ function ItemWorkflow({ cfg, typeSlug, itemKey }) {
             <button className="btn btn-sm" onClick={async () => { const r = await api(`${API}/item/${t.type}/${itemKey}/stage/${stage.id}/publish`, 'POST', {}); if (apply(r)) flash('Published to JIRA as a comment') }}>⬆ Publish to JIRA</button>
             {stage.published?.length > 0 && <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Published {stage.published.length}× · last {stage.published[stage.published.length - 1].at}</span>}
           </div>
-          {stage.id === 'reproduction' && <ReproSteps itemKey={itemKey} typ={t.type} />}
           {stage.assoc && <AssocPanel itemKey={itemKey} typ={t.type} />}
           {stage.clone && <ClonePanel d={d} itemKey={itemKey} typ={t.type} reload={() => api(`${API}/item/${t.type}/${itemKey}`).then(apply)} />}
           {stage.branching && <BranchPanel d={d} itemKey={itemKey} reload={() => api(`${API}/item/${t.type}/${itemKey}`).then(apply)} />}
+          {stage.id === 'reproduction' && <ReproSteps itemKey={itemKey} typ={t.type} />}
           <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 10, flexWrap: 'wrap' }}>
             <label style={{ fontSize: 12 }}>Status{' '}
               <select value={draft.status} onChange={e => setDraft({ ...draft, status: e.target.value })} style={field}>{cfg.statuses.map(s => <option key={s}>{s}</option>)}</select></label>

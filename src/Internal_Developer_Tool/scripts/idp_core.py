@@ -30027,12 +30027,36 @@ done
                 import requests as _rq, urllib3 as _u3
                 from requests.auth import HTTPBasicAuth as _ba
                 _u3.disable_warnings()
-                r = _rq.get(f"{creds['base_url']}/rest/api/2/issue/{key.upper()}", params={"fields": "description"},
+                r = _rq.get(f"{creds['base_url']}/rest/api/2/issue/{key.upper()}", params={"fields": "*all", "expand": "names"},
                             auth=_ba(creds["email"], creds["api_token"]), headers={"Accept": "application/json"}, timeout=20, verify=False)
                 if r.status_code != 200: return jsonify({"ok": False, "error": f"JIRA returned {r.status_code}"})
-                desc = str((r.json().get("fields") or {}).get("description") or "")
-                steps = _ei_repro_parse(desc, _ei_rule_value("reproduction", "Steps to Reproduce Title", "Steps to Reproduce"))
-                if not steps: return jsonify({"ok": False, "error": "No steps found under the configured title in the JIRA description", "description": desc[:1500]})
+                js = r.json(); flds = js.get("fields") or {}
+                title = _ei_rule_value("reproduction", "Steps to Reproduce Title", "Steps to Reproduce")
+
+                def _txt(v):                                   # wiki string, or Atlassian document format -> plain lines
+                    if v is None: return ""
+                    if isinstance(v, str): return v
+                    if isinstance(v, list): return "\n".join(_txt(x) for x in v)
+                    if isinstance(v, dict):
+                        if v.get("type") == "text": return str(v.get("text", ""))
+                        inner = "".join(_txt(c) if c.get("type") != "listItem" else _txt(c) + "\n" for c in (v.get("content") or []))
+                        return inner + ("\n" if v.get("type") in ("paragraph", "heading") else "")
+                    return str(v)
+
+                steps = []
+                for fid, nm in (js.get("names") or {}).items():            # a JIRA field named like the rule title (e.g. custom field "Steps to Reproduce")
+                    if str(nm).strip().lower().rstrip(":") == title.strip().lower().rstrip(":") and flds.get(fid):
+                        raw = [l for l in _txt(flds[fid]).replace("\r", "").split("\n") if l.strip()]
+                        num = _ei_re.compile(r"^\s*(?:\d+[.)]|#)\s+")
+                        if sum(1 for l in raw if num.match(l)) >= 2:           # numbered steps: lines under a number belong to that step
+                            for l in raw:
+                                if num.match(l) or not steps: steps.append(num.sub("", l).strip())
+                                else: steps[-1] += "\n" + l.strip()
+                        else: steps = [_ei_re.sub(r"^\s*[*\-•]\s*", "", l).strip() for l in raw]
+                        if steps: break
+                desc = _txt(flds.get("description"))
+                if not steps: steps = _ei_repro_parse(desc, title)
+                if not steps: return jsonify({"ok": False, "error": "No steps found - neither a JIRA field nor a description section titled '" + title + "'", "description": desc[:500]})
                 _ei_steps_write(d, steps)
         except PermissionError: return jsonify({"ok": False, "error": "bug_reproduction_steps.xlsx is open in another program - close it and retry"})
         return jsonify({"ok": True, "steps": _ei_steps_read(d), "file": str(_ei_steps_file(d))})
