@@ -260,8 +260,10 @@ def _find_project_path(jira_id, team=None):
     # a project's info file lives in its Engineering Intelligence work item folder (<Type>\<KEY>\<KEY>.xlsx); the old Sprint\Projects location is the fallback
     _ei_root = PROJECTS_HOME / "Project_Management" / "Engineering_Intelligence" / "WorkItem_Intelligence"
     if _ei_root.is_dir():
-        for _p in _ei_root.glob(f"*/{str(jira_id).upper()}/{str(jira_id).upper()}.xlsx"):
-            return _p
+        _k = str(jira_id).upper()
+        for _pat in (f"*/*/Q?/{_k}/{_k}.xlsx", f"*/{_k}/{_k}.xlsx"):          # <Type>/<year>/<Qn>/<KEY>  (legacy: <Type>/<KEY>)
+            for _p in _ei_root.glob(_pat):
+                return _p
     projects_root = SPRINT_DATA / "Projects"
     if team:
         return projects_root / team / f"{jira_id}.xlsx"
