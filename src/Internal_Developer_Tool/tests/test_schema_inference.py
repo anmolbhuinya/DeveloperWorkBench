@@ -118,3 +118,19 @@ class Graph(unittest.TestCase):
             c2 = sg.import_config(d, sg.cfg_path(d).read_bytes()); self.assertEqual(len(c2["naming"]), len(inf.DEFAULT_RULES) + 1)
 
 if __name__ == "__main__": unittest.main()
+
+class Subscription(unittest.TestCase):
+    def test_bare_id_key_and_common_names(self):
+        m = meta(); m.tables |= {"S.SUBSCRIPTION", "S.MEMBERSHIP"}
+        m.cols["S.SUBSCRIPTION"] = {"HCC_ID": "NUMBER"}; m.cols["S.MEMBERSHIP"] = {"SUBSCRP_ID": "NUMBER"}
+        for t in ("S.SUBSCRIPTION", "S.MEMBERSHIP"): m.colinfo[t] = {c: ci("NUMBER", None, 10, 0) for c in m.cols[t]}
+        m.keys["S.SUBSCRIPTION"] = [(("HCC_ID",), "P")]
+        c = cfg(); g = sg.SchemaGraph(m, c)
+        e = [e for e in g.edges if e["a"] == "S.MEMBERSHIP" and e["b"] == "S.SUBSCRIPTION"]
+        self.assertEqual(len(e), 1); self.assertEqual(e[0]["type"], "STRONG_INFERRED")
+        # PROD_ID in many tables must not hide PRODUCT <-> BENEFIT_PLAN
+        m2 = meta()
+        for i in range(60):
+            t = "S.T%d" % i; m2.tables.add(t); m2.cols[t] = {"PROD_ID": "NUMBER"}; m2.colinfo[t] = {"PROD_ID": ci("NUMBER", None, 10, 0)}
+        g2 = sg.SchemaGraph(m2, c)
+        self.assertTrue(any(e["a"] == "S.BENEFIT_PLAN" and e["b"] == "S.PRODUCT" for e in g2.edges))

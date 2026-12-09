@@ -18,6 +18,7 @@ DEFAULT_RULES = [
     {"id": 5, "type": "ABBREVIATION", "pattern": "PROV", "replacement": "PROVIDER", "priority": 20, "enabled": True, "description": "Provider abbreviation"},
     {"id": 6, "type": "ABBREVIATION", "pattern": "BNFT", "replacement": "BENEFIT", "priority": 20, "enabled": True, "description": "Benefit abbreviation"},
     {"id": 7, "type": "ABBREVIATION", "pattern": "PLN", "replacement": "PLAN", "priority": 20, "enabled": True, "description": "Plan abbreviation"},
+    {"id": 8, "type": "ABBREVIATION", "pattern": "SUBSCRP", "replacement": "SUBSCRIPTION", "priority": 20, "enabled": True, "description": "Subscription abbreviation"},
 ]
 DEFAULT_EVIDENCE = [
     {"type": "EXACT_NAME_MATCH", "score": 20, "enabled": True, "description": "Exact column name"},
@@ -90,6 +91,14 @@ def normalize_column(name, rules):
             else: out.append(toks[i]); i += 1
         toks = out
     return "_".join(toks)
+
+
+def norm_col(meta, t, c, rules):
+    """normalize_column, plus: a key that is called only ID / KEY / CODE (SUBSCRIPTION.HCC_ID) stands for '<TABLE>_ID' - the entity is the table itself."""
+    n = normalize_column(c, rules)
+    if n and all(x in KEY_SUFFIX for x in n.split("_")) and is_key(meta, t, [c]):
+        return normalize_column(t.split(".", 1)[1], rules) + "_" + n
+    return n
 
 
 # ------------------------------------------------------------------ stage 2: key analysis
@@ -166,8 +175,8 @@ def generate_candidates(meta, cfg, rules):
     for t in sorted(meta.tables):
         if t.split(".", 1)[1] in excl_t: continue
         for c in (meta.cols.get(t) or {}):
-            n = normalize_column(c, rules)
-            if c in excl_c or n in excl_c or not n: continue
+            n = norm_col(meta, t, c, rules)
+            if c in excl_c or normalize_column(c, rules) in excl_c or not n: continue
             norm[(t, c)] = n
             index.setdefault(n, []).append((t, c)); tabs_of.setdefault(n, {}).setdefault(t, []).append(c)
     out, seen = [], set()
@@ -177,12 +186,14 @@ def generate_candidates(meta, cfg, rules):
         if k not in seen: seen.add(k); out.append({"parent": parent, "child": child, "pcols": list(pc), "ccols": list(cc), "ambiguous": ambiguous})
 
     for n, items in index.items():                                        # single-column candidates
-        if len({t for t, _ in items}) < 2 or len({t for t, _ in items}) > mx: continue
+        if len({t for t, _ in items}) < 2: continue
+        many = len({t for t, _ in items}) > mx                           # a very common name (PRODUCT_ID in dozens of tables): only pair the key with the tables that carry it
         for i in range(len(items)):
             for j in range(i + 1, len(items)):
                 (x, xc), (y, yc) = items[i], items[j]
                 if x == y: continue
                 xk, yk = is_key(meta, x, [xc]), is_key(meta, y, [yc])
+                if many and not (xk or yk): continue
                 if xk and not yk: add(x, y, [xc], [yc])
                 elif yk and not xk: add(y, x, [yc], [xc])
                 else:                                                      # both or neither is a key: the table named by the column is the parent
@@ -194,7 +205,7 @@ def generate_candidates(meta, cfg, rules):
         if p.split(".", 1)[1] in excl_t: continue
         for kc, _k in key_sets(meta, p):
             if len(kc) < 2: continue
-            ns = [norm.get((p, c)) or normalize_column(c, rules) for c in kc]
+            ns = [norm.get((p, c)) or norm_col(meta, p, c, rules) for c in kc]
             if len(set(ns)) != len(ns): continue
             cands = None
             for n in ns:
@@ -222,7 +233,7 @@ def score_candidate(c, meta, cfg, rules):
     def add(typ, note, factor=1.0):
         w = _w(cfg, typ)
         if w is not None: ev.append({"type": typ, "score": round(w * factor, 2), "note": note})
-    nps = [normalize_column(x, rules) for x in c["pcols"]]; ncs = [normalize_column(x, rules) for x in c["ccols"]]
+    nps = [norm_col(meta, c["parent"], x, rules) for x in c["pcols"]]; ncs = [norm_col(meta, c["child"], x, rules) for x in c["ccols"]]
     if [x.upper() for x in c["pcols"]] == [x.upper() for x in c["ccols"]]: add("EXACT_NAME_MATCH", "Column names are identical")
     if nps == ncs: add("NORMALIZED_NAME_MATCH", "Normalized names match: %s" % ", ".join(nps))
     k = is_key(meta, c["parent"], c["pcols"])
