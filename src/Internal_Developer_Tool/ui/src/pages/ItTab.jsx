@@ -36,6 +36,8 @@ export default function ItTab({ appName, scope = 'local', vmIp = '' }) {
   const [cfgOpen,    setCfgOpen]    = useState(false)
   const [draftMods,  setDraftMods]  = useState('')
   const [draftProps, setDraftProps] = useState('')
+  const [draftDbg,   setDraftDbg]   = useState('')
+  const [draftNote,  setDraftNote]  = useState('')
   const [cfgErr,     setCfgErr]     = useState('')
   const [q,          setQ]          = useState(c0.q || '')
   const [classes,    setClasses]    = useState(c0.classes || [])
@@ -68,7 +70,7 @@ export default function ItTab({ appName, scope = 'local', vmIp = '' }) {
   const loadCfg = useCallback(async () => {
     try {
       const d = await (await fetch(vq(`${API}/config`))).json()
-      if (d.ok) { setCfg(d); setDraftMods((d.modules || []).join('\n')); setDraftProps(d.test_properties || '') }
+      if (d.ok) { setCfg(d); setDraftMods((d.modules || []).join('\n')); setDraftProps(d.test_properties || ''); setDraftDbg(d.debug_param || ''); setDraftNote(d.debug_note || '') }
     } catch { /* ignore */ }
   }, [API, vmIp])
 
@@ -123,7 +125,7 @@ export default function ItTab({ appName, scope = 'local', vmIp = '' }) {
     try {
       const d = await (await fetch(vq(`${API}/config`), {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ modules: draftMods.split('\n').map(s => s.trim()).filter(Boolean), test_properties: draftProps }),
+        body: JSON.stringify({ modules: draftMods.split('\n').map(s => s.trim()).filter(Boolean), test_properties: draftProps, debug_param: draftDbg, debug_note: draftNote }),
       })).json()
       if (d.ok) { setCfgOpen(false); setSelected(null); await loadCfg() } else setCfgErr(d.error || 'Save failed')
     } catch (e) { setCfgErr(String(e)) }
@@ -184,15 +186,15 @@ export default function ItTab({ appName, scope = 'local', vmIp = '' }) {
   }, [jobKey, watch])
 
 
-  async function run(c, method) {
+  async function run(c, method, debug = false) {
     setErr('')
     try {
       const d = await (await fetch(vq(`${API}/run`), {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ module: c.module, cls: c.cls, method: method || '' }),
+        body: JSON.stringify({ module: c.module, cls: c.cls, method: method || '', debug }),
       })).json()
       if (!d.ok) { setErr(d.error || 'Failed to start'); return }
-      const label = `running ${c.cls}${method ? '#' + method : ''}`
+      const label = `${debug ? 'debugging' : 'running'} ${c.cls}${method ? '#' + method : ''}`
       setTerm({ jobId: d.job_id, label, text: '', state: 'running' })
       watch(d.job_id, label)
     } catch (e) { setErr(String(e)) }
@@ -249,12 +251,19 @@ export default function ItTab({ appName, scope = 'local', vmIp = '' }) {
 
       {cfgOpen && (
         <div className="card" style={{ marginBottom: 12, padding: '12px 14px' }}>
-          <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>Test modules <span style={{ fontWeight: 400, color: 'var(--text-muted)' }}>(one per line, relative to the project root)</span></div>
-          <textarea value={draftMods} onChange={e => setDraftMods(e.target.value)} rows={5}
-            style={{ width: '100%', fontFamily: 'monospace', fontSize: 12, boxSizing: 'border-box' }} />
-          <div style={{ fontSize: 12, fontWeight: 600, margin: '10px 0 6px' }}>test.properties location</div>
+          <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>test.properties location</div>
           <input value={draftProps} onChange={e => setDraftProps(e.target.value)} placeholder="~/test.properties"
             style={{ width: '100%', fontFamily: 'monospace', fontSize: 12, boxSizing: 'border-box' }} />
+          <div style={{ fontSize: 12, fontWeight: 600, margin: '10px 0 6px' }}>Test modules <span style={{ fontWeight: 400, color: 'var(--text-muted)' }}>(one per line, relative to the project root)</span></div>
+          <textarea value={draftMods} onChange={e => setDraftMods(e.target.value)} rows={5}
+            style={{ width: '100%', fontFamily: 'monospace', fontSize: 12, boxSizing: 'border-box' }} />
+          <div style={{ fontSize: 12, fontWeight: 600, margin: '10px 0 6px' }}>Debug params <span style={{ fontWeight: 400, color: 'var(--text-muted)' }}>(used by Debug class / Debug method) · notes</span></div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <input value={draftDbg} onChange={e => setDraftDbg(e.target.value)} placeholder='--% "-Dmaven.surefire.debug=..."'
+              style={{ flex: '2 1 0', fontFamily: 'monospace', fontSize: 12, boxSizing: 'border-box' }} />
+            <input value={draftNote} onChange={e => setDraftNote(e.target.value)} placeholder="notes"
+              style={{ flex: '1 1 0', fontSize: 12, boxSizing: 'border-box' }} />
+          </div>
           <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 6 }}>Saved to {cfg?.config_path}</div>
           {cfgErr && <div style={{ color: '#B71C1C', fontSize: 12, marginTop: 6 }}>{cfgErr}</div>}
           <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
@@ -356,6 +365,7 @@ export default function ItTab({ appName, scope = 'local', vmIp = '' }) {
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <div style={{ fontWeight: 600, fontSize: 13, flex: 1, minWidth: 0, wordBreak: 'break-all' }}>{selected.cls}</div>
                   <button onClick={() => run(selected)} disabled={running} style={btn(true, running)}>▶ Run class</button>
+                  <button onClick={() => run(selected, '', true)} disabled={running} title={cfg?.debug_note || 'Run with the debug parameter'} style={btn(false, running)}>🐞 Debug class</button>
                 </div>
                 <div style={{ fontSize: 10.5, color: 'var(--text-muted)', fontFamily: 'monospace', margin: '2px 0 8px' }}>mvn test -Dtest={selected.cls} · {selected.module}{scope === 'remote' ? ' · on the VM' : ''}</div>
                 <input value={mq} onChange={e => setMq(e.target.value)} placeholder="Filter methods…" style={{ width: '100%', boxSizing: 'border-box' }} />
@@ -370,6 +380,7 @@ export default function ItTab({ appName, scope = 'local', vmIp = '' }) {
                     {exactMeth(m) && <span style={{ fontSize: 9.5, fontWeight: 700, padding: '1px 7px', borderRadius: 8, background: '#00897B', color: '#fff' }}>EXACT MATCH</span>}
                     {changedMeths.includes(m) && <span style={{ fontSize: 9.5, fontWeight: 700, color: '#E65100' }}>{selected?.changed === 'new' ? 'NEW' : 'CHANGED'}</span>}
                     <button onClick={() => run(selected, m)} disabled={running} style={btn(false, running)}>▶ Run</button>
+                    <button onClick={() => run(selected, m, true)} disabled={running} title={cfg?.debug_note || 'Run with the debug parameter'} style={btn(false, running)}>🐞 Debug</button>
                   </div>
                 ))}
                 {methLoading && (

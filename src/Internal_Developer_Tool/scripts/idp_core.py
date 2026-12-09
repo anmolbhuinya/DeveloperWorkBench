@@ -38193,14 +38193,66 @@ sys.exit(out.channel.recv_exit_status())
                         v = str(r[0] or "").strip() if r else ""
                         if v and v.lower() != "module":
                             modules.append(v)
-                if "settings" in wb.sheetnames:
+                if "settings" in wb.sheetnames:                      # older files kept the location here
                     for r in wb["settings"].iter_rows(values_only=True):
                         if r and str(r[0] or "").strip().lower() == "test_properties" and len(r) > 1 and r[1]:
                             props = str(r[1]).strip()
+                if "test_properties" in wb.sheetnames:
+                    for r in wb["test_properties"].iter_rows(values_only=True):
+                        v = str(r[0] or "").strip() if r else ""
+                        if v and v.lower() not in ("test_properties", "location", "test.properties location"):
+                            props = v; break
                 wb.close()
             except Exception:
                 pass
         return modules, props
+
+    _IT_DEBUG_DEFAULT = ('--% "-Dmaven.surefire.debug=-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=*:8000"', 'start ide remote debug at port 8000')
+
+    def _it_debug_load(scope, app_name):
+        """(debug_param, notes) from the `debug_param` tab of it_config.xlsx (default when the tab is missing)."""
+        import openpyxl as _xl
+        p = _it_cfg_path(scope, app_name)
+        try:
+            if p.exists():
+                wb = _xl.load_workbook(str(p), read_only=True, data_only=True)
+                try:
+                    if "debug_param" in wb.sheetnames:
+                        for r in wb["debug_param"].iter_rows(values_only=True):
+                            v = str(r[0] or "").strip() if r else ""
+                            if v and v.lower() not in ("debug_param", "parameter"):
+                                return v, (str(r[1]).strip() if len(r) > 1 and r[1] is not None else "")
+                finally:
+                    wb.close()
+        except Exception:
+            pass
+        return _IT_DEBUG_DEFAULT
+
+    def _it_write(scope, app_name, modules, props, dbg, note):
+        """Write it_config.xlsx: tabs test_modules, test_properties, debug_param (a `settings` tab, if present, is kept)."""
+        import openpyxl as _xl
+        p = _it_cfg_path(scope, app_name)
+        keep = []
+        if p.exists():
+            try:
+                wb0 = _xl.load_workbook(str(p), data_only=True)
+                if "settings" in wb0.sheetnames:
+                    for r in wb0["settings"].iter_rows(values_only=True):
+                        if r and r[0] and str(r[0]).strip().lower() != "test_properties": keep.append(list(r))
+                wb0.close()
+            except Exception:
+                pass
+        p.parent.mkdir(parents=True, exist_ok=True)
+        wb = _xl.Workbook()
+        ws = wb.active; ws.title = "test_modules"
+        for m in modules: ws.append([m])
+        tp = wb.create_sheet("test_properties"); tp.append(["Location"]); tp.append([props])
+        dp = wb.create_sheet("debug_param"); dp.append(["Parameter", "Notes"]); dp.append([dbg, note])
+        tp.column_dimensions["A"].width = 60; dp.column_dimensions["A"].width = 110; dp.column_dimensions["B"].width = 50
+        if keep:
+            st = wb.create_sheet("settings")
+            for r in keep: st.append(r)
+        wb.save(str(p))
 
     def _it_srcdir(app_name):
         try:
@@ -38638,13 +38690,22 @@ sys.exit(out.channel.recv_exit_status())
     @app.route("/api/it/<scope>/<app_name>/config", methods=["GET"])
     def api_it_config_get(scope, app_name):
         modules, props = _it_load(scope, app_name)
+        dbg, note = _it_debug_load(scope, app_name)
+        try:                                                  # first open: write the test_properties / debug_param tabs with their defaults
+            _x = _it_cfg_path(scope, app_name)
+            import openpyxl as _xl_g
+            if _x.exists():
+                _w = _xl_g.load_workbook(str(_x), read_only=True); _need = not {"test_properties", "debug_param"} <= set(_w.sheetnames); _w.close()
+                if _need: _it_write(scope, app_name, modules, props, dbg, note)
+        except Exception:
+            pass
         if scope == "remote":
-            return jsonify({"ok": True, "modules": modules, "test_properties": props, "srcdir": "on the VM",
+            return jsonify({"ok": True, "modules": modules, "test_properties": props, "srcdir": "on the VM", "debug_param": dbg, "debug_note": note,
                             "config_path": str(_it_cfg_path(scope, app_name)), "remote": True})
         src = _it_srcdir(app_name)
         if src and Path(src).exists():      # build the class index in the background while the tab opens
             _threading.Thread(target=lambda: _it_index(app_name, modules), daemon=True).start()
-        return jsonify({"ok": True, "modules": modules, "test_properties": props, "srcdir": src,
+        return jsonify({"ok": True, "modules": modules, "test_properties": props, "srcdir": src, "debug_param": dbg, "debug_note": note,
                         "config_path": str(_it_cfg_path(scope, app_name))})
 
     @app.route("/api/it/<scope>/<app_name>/config", methods=["POST"])
@@ -38653,17 +38714,11 @@ sys.exit(out.channel.recv_exit_status())
         body = request.get_json() or {}
         modules = [str(m).strip() for m in (body.get("modules") or []) if str(m).strip()]
         props = str(body.get("test_properties") or "~/test.properties").strip()
-        p = _it_cfg_path(scope, app_name)
+        d0, n0 = _it_debug_load(scope, app_name)
+        dbg = str(body.get("debug_param") if "debug_param" in body else d0).strip() or d0
+        note = str(body.get("debug_note") if "debug_note" in body else n0).strip()
         try:
-            p.parent.mkdir(parents=True, exist_ok=True)
-            wb = _xl.Workbook()
-            ws = wb.active
-            ws.title = "test_modules"
-            for m in modules:
-                ws.append([m])
-            st = wb.create_sheet("settings")
-            st.append(["test_properties", props])
-            wb.save(str(p))
+            _it_write(scope, app_name, modules, props, dbg, note)
             _it_index_cache.clear()
             _it_remote_cache.clear()
             return jsonify({"ok": True})
@@ -38976,6 +39031,10 @@ sys.exit(out.channel.recv_exit_status())
         cls    = str(body.get("cls") or "").strip()
         method = str(body.get("method") or "").strip()
         modules, props = _it_load(scope, app_name)
+        debug = bool(body.get("debug"))
+        dbg_param = _it_debug_load(scope, app_name)[0] if debug else ""
+        if debug and _jre.search(r"[;&|<>`$\n\r]", dbg_param):
+            return jsonify({"ok": False, "error": "The debug parameter contains characters that are not allowed"})
         if module not in modules:
             return jsonify({"ok": False, "error": "Module is not configured as a test module"})
         if not _IT_NAME_RE.match(cls) or (method and not _IT_NAME_RE.match(method)):
@@ -38993,7 +39052,8 @@ sys.exit(out.channel.recv_exit_status())
                     f'cd "$SRCDIR"/{_shl.quote(module)} || exit 1; '
                     f'[ -f {pfile} ] || {{ echo "test.properties not found on the VM: {props}"; exit 1; }}; '
                     f'echo "$ cd $PWD"; echo "$ mvn -B test -Dtest={target} -Dtest.prop.file={props}"; echo; '
-                    f'mvn -B test "-Dtest={target}" "-Dtest.prop.file="{pfile} "-DfailIfNoTests=false" "-Dsurefire.failIfNoSpecifiedTests=false"')
+                    f'mvn -B test "-Dtest={target}" "-Dtest.prop.file="{pfile} "-DfailIfNoTests=false" "-Dsurefire.failIfNoSpecifiedTests=false"'
+                    + ((" " + dbg_param.replace("--%", "", 1).strip()) if debug else ""))
             vm_user, vm_pass, vm_key = _lookup_vm_credentials(vm_ip)
             _AI_JOBS_DIR.mkdir(parents=True, exist_ok=True)
             sf = _AI_JOBS_DIR / f"itrun_{_uuid_mod.uuid4().hex}.py"
@@ -39063,8 +39123,11 @@ sys.exit(out.channel.recv_exit_status())
                 header += f"AppMap recording on -> {_out} (JaCoCo skipped for this run)\n\n"
         except Exception as _e_am:
             header += f"AppMap agent not attached: {_e_am}\n\n"
+        if debug:                                            # `--%` (PowerShell stop-parsing) must be the last thing on the command line
+            ps_cmd += " " + (dbg_param if dbg_param.startswith("--%") else "--% " + dbg_param)
+            header += f"DEBUG: {dbg_param}\n(start the IDE remote debugger - the run waits for it)\n\n"
         jid = _spawn_job("it", ps_cmd, header, f"it/{scope}/{app_name}", app_name,
-                         f"running {target}", [], str(mdir))
+                         f"{'debugging' if debug else 'running'} {target}", [], str(mdir))
         return jsonify({"ok": True, "job_id": jid})
 
     # ── CoPilot Review ────────────────────────────────────────────────────────
