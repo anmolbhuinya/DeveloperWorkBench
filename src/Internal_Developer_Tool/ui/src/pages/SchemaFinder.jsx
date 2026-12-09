@@ -6,7 +6,7 @@ const box = { border: '1px solid var(--border)', borderRadius: 6, padding: 8, ba
 const STATUS = { NO_CONNECTION: 'No relationship found between the selected tables.', TIMEOUT: 'Search timed out - partial results shown.', LIMIT_REACHED: 'Path limit reached - more paths exist.', PARTIAL: 'Only some of the tables are connected.' }
 const q = (extra) => (extra ? (extra.startsWith('&') ? extra : '&' + extra) : '')
 
-export default function SchemaFinder({ schema, extra = '', RelView }) {
+export default function SchemaFinder({ schema, extra = '', RelView, loadCols }) {
   const [sel, setSel] = useState([]), [text, setText] = useState(''), [sugg, setSugg] = useState([]), [hi, setHi] = useState(0)
   const [inf, setInf] = useState(false), [maxPaths, setMaxPaths] = useState(5), [depth, setDepth] = useState(10)
   const [res, setRes] = useState(null), [busy, setBusy] = useState(false), [err, setErr] = useState(''), [pi, setPi] = useState(-1)
@@ -83,14 +83,14 @@ export default function SchemaFinder({ schema, extra = '', RelView }) {
         </div>}
       </div>
       <div style={{ flex: 1, minWidth: 0, ...box, padding: 0 }}>
-        {shown && shown.nodes && shown.nodes.length ? <RelView key={pi + ':' + (res && res.paths.length) + ':' + sel.join(',')} g={{ ...shown, root: '' }} mode="schema" /> : <div style={{ padding: 20, color: 'var(--text-muted)', fontSize: 12 }}>Select two or more tables and click Find Relationships. Only the selected and connecting tables are drawn.</div>}
+        {shown && shown.nodes && shown.nodes.length ? <RelView key={pi + ':' + (res && res.paths.length) + ':' + sel.join(',')} g={{ ...shown, root: '' }} mode="schema" loadCols={loadCols} markSelected alwaysLabels /> : <div style={{ padding: 20, color: 'var(--text-muted)', fontSize: 12 }}>Select two or more tables and click Find Relationships. Only the selected and connecting tables are drawn.</div>}
       </div>
       {cfgOpen && <RankingConfig onClose={() => setCfgOpen(false)} onSaved={refresh} />}
     </div>
   )
 }
 
-function RankingConfig({ onClose, onSaved }) {
+export function RankingConfig({ onClose, onSaved }) {
   const [cfg, setCfg] = useState(null), [defs, setDefs] = useState(null), [msg, setMsg] = useState('')
   const load = () => fetch('/api/schema/ranking/config').then(r => r.json()).then(d => { if (d.ok) { setCfg(d.config); setDefs(d.defaults) } else setMsg(d.error) })
   useEffect(() => { load() }, [])
