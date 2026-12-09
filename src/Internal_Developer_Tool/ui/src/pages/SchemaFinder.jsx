@@ -81,8 +81,8 @@ export default function SchemaFinder({ schema, extra = '', RelView, loadCols, st
             <button className="btn btn-sm btn-primary" disabled={sel.length !== 1 || busy} onClick={() => neighbours(sel[0])} title={sel.length !== 1 ? 'Select exactly one table' : 'Neighbours ranked with the ranking configuration'}>Find Neighbours</button>
             <button className="btn btn-sm btn-primary" disabled={sel.length < 2 || busy} onClick={find} title={sel.length < 2 ? 'Select at least two tables' : ''}>{busy ? 'Searching…' : 'Find Relationships'}</button>
           </div>
-          {stats && <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 6 }}>Graph: {stats.tables} tables, {stats.fk_edges} FK, {stats.inferred_edges} inferred, {stats.components} groups · built {stats.built.replace('T', ' ')} <button className="btn btn-sm" onClick={refresh}>Refresh</button></div>}
-          <div style={{ marginTop: 6 }}><button className="btn btn-sm" disabled={!sel.length} onClick={() => { setSel([]); setRes(null); setNb(null); setErr('') }}>Clear</button></div>
+          {stats && <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 6 }}>Graph: {stats.tables} tables, {stats.fk_edges} FK, {stats.inferred_edges} inferred, {stats.components} groups · built {stats.built.replace('T', ' ')} <button className="btn btn-sm" onClick={refresh}>Refresh</button> <button className="btn btn-sm" disabled={!sel.length} onClick={() => { setSel([]); setRes(null); setNb(null); setErr('') }}>Clear</button></div>}
+          {!stats && <div style={{ marginTop: 6 }}><button className="btn btn-sm" disabled={!sel.length} onClick={() => { setSel([]); setRes(null); setNb(null); setErr('') }}>Clear</button></div>}
         </div>
         {err && <div style={{ color: 'var(--red, #c00)', fontSize: 12 }}>{err}</div>}
         {nb && <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{nb.status === 'NO_CONNECTION' ? 'This table has no relationships' + (inf ? '.' : ' - try including inferred.') : `Steps: ${nb.steps} · showing the ${nb.shown} closest of ${nb.total} related table(s), ranked by the ranking configuration.`}</div>}
