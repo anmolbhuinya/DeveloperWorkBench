@@ -60,6 +60,7 @@ export function renderRelations(root, g, opts) {
   }
   const btn = (t, tip, fn) => { const b = h('button', 'border:1px solid var(--border,#ccc);background:var(--surface,#fff);color:inherit;border-radius:4px;padding:1px 8px;cursor:pointer;font-size:12px', tools, t); b.title = tip; b.onclick = fn; return b }
   btn('−', 'Zoom out', () => setZoom(zoom / 1.2)); const zl = h('span', 'min-width:38px;text-align:center', tools); btn('+', 'Zoom in', () => setZoom(zoom * 1.2)); btn('Fit', 'Fit to window', fit); btn('100%', 'Actual size', () => setZoom(1))
+  ;(opts.afterZoom || []).forEach(b => btn(b.label, b.title || '', b.onClick))
   if (mode === 'schema') btn('Clear', 'Clear the selection', () => select(null))
   if (opts.extraButtons && opts.extraButtons.length) { opts.extraButtons.forEach(b => { const x = h('button', 'border:1px solid var(--border,#ccc);background:var(--surface,#fff);color:inherit;border-radius:4px;padding:1px 8px;cursor:pointer;font-size:12px', tools, b.label); x.title = b.title || ''; x.onclick = b.onClick }) }
   const vp = h('div', 'flex:1;min-height:0;overflow:auto;border:1px solid var(--border,#ddd);border-radius:6px;position:relative;cursor:grab;background:var(--bg,transparent)', root)
@@ -76,24 +77,52 @@ export function renderRelations(root, g, opts) {
   let drag = null
   vp.addEventListener('mousedown', e => { if (e.target === vp || e.target === spacer || e.target === stage || e.target === svg) { drag = { x: e.clientX, y: e.clientY, l: vp.scrollLeft, t: vp.scrollTop }; vp.style.cursor = 'grabbing' } })
   let gdrag = null, dragMoved = false
+  let autoT = null, lastE = null
+  const growDims = () => {                                  // the canvas grows while a box is dragged towards its right / bottom edge
+    let W = 0, H = 0; Object.values(P).forEach(p => { W = Math.max(W, p.x + p.w); H = Math.max(H, p.y + p.h) })
+    const nw = Math.max(dims.W, W + 60), nh = Math.max(dims.H, H + 60); if (nw === dims.W && nh === dims.H) return
+    dims = { W: nw, H: nh }; svg.setAttribute('width', nw); svg.setAttribute('height', nh); stage.style.width = nw + 'px'; stage.style.height = nh + 'px'; setZoom(zoom)
+  }
+  const shiftOthers = (sx, sy) => {                         // dragging past the top / left end: the other boxes move away instead, so the view follows the dragged one
+    Object.keys(P).filter(i => !gdrag.ids.includes(i)).forEach(i => { P[i].x += sx; P[i].y += sy; if (els[i]) { els[i].style.left = P[i].x + 'px'; els[i].style.top = P[i].y + 'px' } })
+    gdrag.shx += sx; gdrag.shy += sy; growDims(); drawEdges()
+  }
+  const autoTick = () => {                                  // the window scrolls while a box is held near / beyond its edge
+    if (!gdrag || !dragMoved || !lastE) return
+    const r = vp.getBoundingClientRect(), E = 40, sp = v => Math.ceil(Math.min(1, v / E) * 24)
+    let ax = 0, ay = 0
+    if (lastE.clientX > r.right - E) ax = sp(lastE.clientX - (r.right - E)); else if (lastE.clientX < r.left + E) ax = -sp(r.left + E - lastE.clientX)
+    if (lastE.clientY > r.bottom - E) ay = sp(lastE.clientY - (r.bottom - E)); else if (lastE.clientY < r.top + E) ay = -sp(r.top + E - lastE.clientY)
+    if (!ax && !ay) return
+    if (ax < 0 && vp.scrollLeft <= 0) { shiftOthers(-ax / zoom, 0); ax = 0 }
+    if (ay < 0 && vp.scrollTop <= 0) { shiftOthers(0, -ay / zoom); ay = 0 }
+    vp.scrollLeft += ax; vp.scrollTop += ay
+    mm(lastE)
+  }
   const mm = e => {
     if (gdrag) {
-      const dx = (e.clientX - gdrag.x) / zoom, dy = (e.clientY - gdrag.y) / zoom
+      lastE = e
+      const dx = ((e.clientX - gdrag.x) + (vp.scrollLeft - gdrag.sl)) / zoom, dy = ((e.clientY - gdrag.y) + (vp.scrollTop - gdrag.st)) / zoom
       if (!dragMoved && Math.abs(dx) + Math.abs(dy) < 3) return
       if (!dragMoved) gdrag.ids.forEach(i => { if (els[i]) els[i].style.cursor = 'grabbing' })       // the hand only appears once a drag really starts
       dragMoved = true
+      if (!autoT) autoT = setInterval(autoTick, 30)
       const ddx = dx, ddy = dy       // free in every direction: when it is let go beyond the top / left edge, the canvas grows to that side
       gdrag.ids.forEach(i => { P[i].x = gdrag.o[i].x + ddx; P[i].y = gdrag.o[i].y + ddy; if (els[i]) { els[i].style.left = P[i].x + 'px'; els[i].style.top = P[i].y + 'px' } })
       gdrag.dx = ddx; gdrag.dy = ddy
-      drawEdges()
+      growDims(); drawEdges()
       return
     }
     if (drag) { vp.scrollLeft = drag.l - (e.clientX - drag.x); vp.scrollTop = drag.t - (e.clientY - drag.y) } }
   const mu = () => {
     if (gdrag) {
+      clearInterval(autoT); autoT = null
       if (dragMoved) {
         if (mode === 'schema') { gdrag.ids.forEach(i => { if (pos[i]) { pos[i] = { x: pos[i].x + gdrag.dx, y: pos[i].y + gdrag.dy } } }); pinned = new Set(gdrag.ids) }
         else gdrag.ids.forEach(i => { const d = drift[i] || { x: 0, y: 0 }; drift[i] = { x: d.x + gdrag.dx, y: d.y + gdrag.dy } })
+        if (gdrag.shx || gdrag.shy) Object.keys(P).filter(i => !gdrag.ids.includes(i)).forEach(i => {          // boxes moved aside while scrolling past the top / left end
+          if (mode === 'schema') { if (pos[i]) pos[i] = { x: pos[i].x + gdrag.shx, y: pos[i].y + gdrag.shy } } else { const d = drift[i] || { x: 0, y: 0 }; drift[i] = { x: d.x + gdrag.shx, y: d.y + gdrag.shy } }
+        })
         // enlarging / reducing afterwards happens where the group was dropped       // remembered, so the next relayout starts from here
         let mnx = 1e9, mny = 1e9; Object.values(P).forEach(p => { mnx = Math.min(mnx, p.x); mny = Math.min(mny, p.y) })
         const sx = mnx < 10 ? 10 - mnx : 0, sy = mny < 10 ? 10 - mny : 0       // dropped past the top / left edge: move everything right / down so that nothing is cut off
@@ -301,7 +330,7 @@ export function renderRelations(root, g, opts) {
           if (ev.button !== 0 || ev.ctrlKey) return
           ev.stopPropagation(); ev.preventDefault()
           const ids = (mode !== 'schema' && sel && isNb(n.id) ? [sel, ...nbr[sel]] : [n.id]).filter(i => P[i])
-          gdrag = { x: ev.clientX, y: ev.clientY, prim: n.id, ids, o: Object.fromEntries(ids.map(i => [i, { x: P[i].x, y: P[i].y }])) }
+          gdrag = { x: ev.clientX, y: ev.clientY, sl: vp.scrollLeft, st: vp.scrollTop, shx: 0, shy: 0, prim: n.id, ids, o: Object.fromEntries(ids.map(i => [i, { x: P[i].x, y: P[i].y }])) }
           dragMoved = false
         }
       }

@@ -11,7 +11,7 @@ export default function SchemaFinder({ schema, extra = '', RelView, loadCols, st
   const [inf, setInf] = useState(false), [maxPaths, setMaxPaths] = useState(5), [depth, setDepth] = useState(10), [nbDepth, setNbDepth] = useState(2)
   const [res, setRes] = useState(null), [busy, setBusy] = useState(false), [err, setErr] = useState(''), [pi, setPi] = useState(-1)
   const [nb, setNb] = useState(null)
-  const [stats, setStats] = useState(null), [cfgOpen, setCfgOpen] = useState(false)
+  const [open, setOpen] = useState(true), [stats, setStats] = useState(null), [cfgOpen, setCfgOpen] = useState(false)
   const base = `schema=${encodeURIComponent(schema)}${q(extra)}`
   const tm = useRef(null)
 
@@ -60,7 +60,8 @@ export default function SchemaFinder({ schema, extra = '', RelView, loadCols, st
 
   return (
     <div style={{ display: 'flex', gap: 10, flex: 1, minHeight: 0 }}>
-      <div style={{ width: 380, display: 'flex', flexDirection: 'column', gap: 8, overflow: 'auto' }}>
+      <button onClick={() => setOpen(o => !o)} title={open ? 'Collapse the panel' : 'Expand the panel'} style={{ width: 16, border: '1px solid var(--border)', borderRadius: 4, background: 'var(--surface)', color: 'var(--text)', cursor: 'pointer', padding: 0 }}>{open ? '‹' : '›'}</button>
+      <div style={{ width: 380, display: open ? 'flex' : 'none', flexDirection: 'column', gap: 8, overflow: 'auto' }}>
         <div style={box}>
           <div style={{ position: 'relative', display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center', border: '1px solid var(--border)', borderRadius: 4, padding: 4 }}>
             {sel.map(t => <span key={t} style={{ background: '#e65100', color: '#fff', borderRadius: 10, padding: '1px 4px 1px 8px', fontSize: 11 }}>{t}<button onClick={() => setSel(sel.filter(x => x !== t))} title="Remove" style={{ border: 'none', background: 'none', cursor: 'pointer', color: '#fff' }}>✕</button></span>)}
@@ -79,7 +80,7 @@ export default function SchemaFinder({ schema, extra = '', RelView, loadCols, st
             <button className="btn btn-sm btn-primary" disabled={sel.length < 2 || busy} onClick={find} title={sel.length < 2 ? 'Select at least two tables' : ''}>{busy ? 'Searching…' : 'Find Relationships'}</button>
             <button className="btn btn-sm" disabled={!sel.length} onClick={() => { setSel([]); setRes(null); setNb(null); setErr('') }}>Clear</button>
           </div>
-          {stats && <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 6 }}>Graph: {stats.tables} tables, {stats.fk_edges} FK, {stats.inferred_edges} inferred, {stats.components} groups · built {stats.built.replace('T', ' ')} <button className="btn btn-sm" onClick={refresh}>Refresh</button> <button className="btn btn-sm" onClick={() => setCfgOpen(true)}>Ranking config</button></div>}
+          {stats && <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 6 }}>Graph: {stats.tables} tables, {stats.fk_edges} FK, {stats.inferred_edges} inferred, {stats.components} groups · built {stats.built.replace('T', ' ')} <button className="btn btn-sm" onClick={refresh}>Refresh</button></div>}
         </div>
         {err && <div style={{ color: 'var(--red, #c00)', fontSize: 12 }}>{err}</div>}
         {nb && <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{nb.status === 'NO_CONNECTION' ? 'This table has no relationships' + (inf ? '.' : ' - try including inferred.') : `Steps: ${nb.steps} · showing the ${nb.shown} closest of ${nb.total} related table(s), ranked by the ranking configuration.`}</div>}
@@ -97,7 +98,7 @@ export default function SchemaFinder({ schema, extra = '', RelView, loadCols, st
         </div>}
       </div>
       <div style={{ flex: 1, minWidth: 0, ...box, padding: 0 }}>
-        {shown && shown.nodes && shown.nodes.length ? <RelView key={pi + ':' + (res ? res.paths.length : nb ? 'n' + nb.shown : '') + ':' + sel.join(',')} g={shown} mode="table" markSelected /> : <div style={{ padding: 20, color: 'var(--text-muted)', fontSize: 12 }}>Select two or more tables and click Find Relationships. Only the selected and connecting tables are drawn.</div>}
+        {shown && shown.nodes && shown.nodes.length ? <RelView key={pi + ':' + (res ? res.paths.length : nb ? 'n' + nb.shown : '') + ':' + sel.join(',')} g={shown} mode="table" markSelected afterZoom={[{ label: '⚙ Ranking config', title: 'View or edit relationship ranking configuration', onClick: () => setCfgOpen(true) }]} /> : <div style={{ padding: 20, color: 'var(--text-muted)', fontSize: 12 }}>Select two or more tables and click Find Relationships. Only the selected and connecting tables are drawn.<div style={{ marginTop: 8 }}><button className="btn btn-sm" onClick={() => setCfgOpen(true)}>⚙ Ranking config</button></div></div>}
       </div>
       {cfgOpen && <RankingConfig onClose={() => setCfgOpen(false)} onSaved={refresh} />}
     </div>
