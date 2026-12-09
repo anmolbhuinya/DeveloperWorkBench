@@ -11,7 +11,7 @@ export default function SchemaFinder({ schema, extra = '', RelView, loadCols, st
   const [inf, setInf] = useState(false), [maxPaths, setMaxPaths] = useState(5), [depth, setDepth] = useState(10), [nbDepth, setNbDepth] = useState(2)
   const [res, setRes] = useState(null), [busy, setBusy] = useState(false), [err, setErr] = useState(''), [pi, setPi] = useState(-1)
   const [nb, setNb] = useState(null), [valData, setValData] = useState(false), [edgeSel, setEdgeSel] = useState(null)
-  const [open, setOpen] = useState(true), [stats, setStats] = useState(null), [cfgOpen, setCfgOpen] = useState(false)
+  const [cmp, setCmp] = useState(null), [open, setOpen] = useState(true), [stats, setStats] = useState(null), [cfgOpen, setCfgOpen] = useState(false)
   const base = `schema=${encodeURIComponent(schema)}${q(extra)}`
   const tm = useRef(null)
 
@@ -80,13 +80,14 @@ export default function SchemaFinder({ schema, extra = '', RelView, loadCols, st
           </div>
           <div style={{ display: 'flex', gap: 6, marginTop: 8, alignItems: 'center' }}>
             <button className="btn btn-sm btn-primary" disabled={sel.length !== 1 || busy} onClick={() => neighbours(sel[0])} title={sel.length !== 1 ? 'Select exactly one table' : 'Neighbours ranked with the ranking configuration'}>Find Neighbours</button>
+            <button className="btn btn-sm" disabled={sel.length !== 2} onClick={() => setCmp([sel[0], sel[1]])} title="Compare every candidate column mapping between exactly two tables">Compare Candidates</button>
             <button className="btn btn-sm btn-primary" disabled={sel.length < 2 || busy} onClick={find} title={sel.length < 2 ? 'Select at least two tables' : ''}>{busy ? 'Searching…' : 'Find Relationships'}</button>
           </div>
           {stats && <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 6 }}>Graph: {stats.tables} tables, {stats.fk_edges} FK, {stats.inferred_edges} inferred, {stats.components} groups · built {stats.built.replace('T', ' ')} <button className="btn btn-sm" onClick={refresh}>Refresh</button> <button className="btn btn-sm" disabled={!sel.length} onClick={() => { setSel([]); setRes(null); setNb(null); setErr('') }}>Clear</button></div>}
           {!stats && <div style={{ marginTop: 6 }}><button className="btn btn-sm" disabled={!sel.length} onClick={() => { setSel([]); setRes(null); setNb(null); setErr('') }}>Clear</button></div>}
         </div>
         {err && <div style={{ color: 'var(--red, #c00)', fontSize: 12 }}>{err}</div>}
-        {edgeSel && <EdgeInfo e={edgeSel} onClose={() => setEdgeSel(null)} />}
+        {edgeSel && <EdgeInfo e={edgeSel} onClose={() => setEdgeSel(null)} onCompare={edgeSel.type !== 'FK' ? () => setCmp([edgeSel.from, edgeSel.to]) : null} />}
         {nb && <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{nb.status === 'NO_CONNECTION' ? 'This table has no relationships' + (inf ? '.' : ' - try including inferred.') : `Steps: ${nb.steps} · showing the ${nb.shown} closest of ${nb.total} related table(s), ranked by the ranking configuration.`}</div>}
         {res && <div style={{ fontSize: 12 }}>
           {(res.message || STATUS[res.status]) && res.status !== 'OK' && <div style={{ color: 'var(--text-muted)', marginBottom: 4 }}>{res.message || STATUS[res.status]}{res.status === 'TIMEOUT' && ' ' + STATUS.TIMEOUT}</div>}
@@ -105,12 +106,13 @@ export default function SchemaFinder({ schema, extra = '', RelView, loadCols, st
       <div style={{ flex: 1, minWidth: 0, ...box, padding: 0 }}>
         {shown && shown.nodes && shown.nodes.length ? <RelView key={pi + ':' + (res ? res.paths.length : nb ? 'n' + nb.shown : '') + ':' + sel.join(',')} g={shown} mode="table" markSelected onEdgeClick={setEdgeSel} afterZoom={[{ label: '⚙ Ranking config', title: 'View or edit relationship ranking configuration', onClick: () => setCfgOpen(true) }]} /> : <div style={{ padding: 20, color: 'var(--text-muted)', fontSize: 12 }}>Select two or more tables and click Find Relationships. Only the selected and connecting tables are drawn.<div style={{ marginTop: 8 }}><button className="btn btn-sm" onClick={() => setCfgOpen(true)}>⚙ Ranking config</button></div></div>}
       </div>
+      {cmp && <CandidatePanel a={cmp[0]} b={cmp[1]} base={base} onClose={() => setCmp(null)} onChanged={() => { setRes(null); setNb(null); refresh() }} />}
       {cfgOpen && <RankingConfig onClose={() => setCfgOpen(false)} onSaved={refresh} />}
     </div>
   )
 }
 
-function EdgeInfo({ e, onClose }) {
+function EdgeInfo({ e, onClose, onCompare }) {
   const v = e.data_validation, ev = e.final_evidence || e.evidence || [], small = { fontSize: 11, margin: '2px 0' }
   const tn = t => t.split('.')[1]
   return (
@@ -120,11 +122,76 @@ function EdgeInfo({ e, onClose }) {
       <div style={small}>Join: <code>{e.join}</code></div>
       {e.type !== 'FK' && <div style={small}>Original columns: {e.b_cols.join(', ')} (parent) = {e.a_cols.join(', ')} (child)<br />Normalized: {(e.norm_b || []).join(', ')} = {(e.norm_a || []).join(', ')}</div>}
       <div style={small}>Cardinality (parent → child): <b>{e.type !== 'FK' && e.cardinality_basis === 'INFERRED_METADATA' ? 'Likely ' : ''}{e.cardinality || 'UNKNOWN'}</b> <span style={{ color: 'var(--text-muted)' }}>({(e.cardinality_basis || 'UNKNOWN').toLowerCase().replace('_', ' ')})</span>{e.observed_cardinality && <> · observed in data{v && v.sampled ? ' (sample)' : ''}: <b>{e.observed_cardinality}</b></>}</div>
+      {e.datatype_class && <div style={small}>Datatypes: <b>{e.datatype_class}</b>{e.conv && e.conv.length > 0 && <> · conversion {e.conv.map(c => c.strategy + ' (' + c.side + ')').join(', ')}</>}{e.requires_validation && ' · needs data validation'}</div>}
+      {onCompare && <button className="btn btn-sm" onClick={onCompare}>Compare candidates</button>}
       {e.ambiguous_direction && <div style={{ ...small, color: 'var(--text-muted)' }}>Direction is a guess: neither column is a key.</div>}
       <div style={small}><b>Evidence</b></div>
       {ev.map((x, i) => <div key={i} style={{ marginLeft: 8 }}>{x.score != null ? (x.score >= 0 ? '+' : '') + x.score : '•'} {x.note || x.type}</div>)}
       <div style={small}><b>Data validation:</b> {!v ? 'Not performed' : v.status === 'VALIDATED' ? `${v.match_pct}% of ${v.child_rows} child rows match a parent${v.sampled ? ' (SAMPLED - first ' + v.sample_limit + ' rows, not complete coverage)' : ' (complete)'}; ${v.unmatched_rows} unmatched; max ${v.max_children_per_parent} child row(s) per parent` : v.status + (v.error ? ': ' + v.error : v.note ? ': ' + v.note : '')}</div>
       {e.type !== 'FK' && <div style={{ ...small, color: 'var(--text-muted)' }}>A heuristic from names, keys and types - it does not prove business meaning.</div>}
+    </div>
+  )
+}
+
+function CandidatePanel({ a, b, base, onClose, onChanged }) {
+  const [d, setD] = useState(null), [msg, setMsg] = useState(''), [busy, setBusy] = useState(''), [show, setShow] = useState(null)
+  const call = async (url, opt) => { const r = await fetch(url, opt).then(r => r.json()).catch(() => ({ error: 'Request failed' })); if (r.ok) { if (r.candidates) setD(c => ({ ...c, ...(Array.isArray(r.candidates) ? { candidates: r.candidates } : r.candidates) })); return r } setMsg(r.error || 'Failed'); return null }
+  const load = () => call(`/api/schema/relationships/candidates?${base}&a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`).then(r => { if (r) setD(r) })
+  useEffect(() => { load() }, [a, b])
+  const body = (c, extra) => JSON.stringify({ parent: c.parent, pcols: c.pcols, child: c.child, ccols: c.ccols, ...extra })
+  const post = (url, c, extra, label) => { setBusy(c.rel_id + label); setMsg(''); return call(`${url}?${base}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body(c, extra) }).then(r => { setBusy(''); if (r) { setD(x => ({ ...x, ...r.candidates })); onChanged && label !== 'v' && onChanged() } }) }
+  const del = (rid, kind) => call(`/api/schema/relationships/${kind}/${rid}?${base}`, { method: 'DELETE' }).then(r => { if (r) { load(); onChanged && onChanged() } })
+  const tn = t => t.split('.')[1], cell = { fontSize: 11, padding: '3px 6px', verticalAlign: 'top', borderBottom: '1px solid var(--border)' }
+  const list = d ? (d.candidates.candidates || d.candidates) : []
+  return (
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)', zIndex: 3300, display: 'flex', alignItems: 'center', justifyContent: 'center' }} onClick={onClose}>
+      <div onClick={e => e.stopPropagation()} style={{ ...box, width: 980, maxWidth: '96vw', maxHeight: '88vh', overflow: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center' }}><b>Candidate relationships: {tn(a)} ↔ {tn(b)}</b><button onClick={onClose} style={{ marginLeft: 'auto', border: 'none', background: 'none', cursor: 'pointer', color: 'var(--text)' }}>✕</button></div>
+        {msg && <div style={{ color: 'var(--red, #c00)', fontSize: 11 }}>{msg}</div>}
+        {!d ? <div>Loading…</div> : <>
+          {d.ambiguous && <div style={{ fontSize: 11, color: '#b45309' }}>⚠ More than one mapping is plausible. Validate with data and confirm the correct one before relying on the generated SQL.</div>}
+          {!list.length && <div style={{ fontSize: 11 }}>No candidate column mapping found between these tables.</div>}
+          {list.length > 0 && <table style={{ borderCollapse: 'collapse', width: '100%' }}>
+            <thead><tr>{['Mapping', 'Datatypes', 'Score', 'Status', 'Data validation', ''].map(h => <th key={h} style={{ ...cell, textAlign: 'left' }}>{h}</th>)}</tr></thead>
+            <tbody>{list.map(c => { const v = c.data_validation; return <tr key={c.rel_id} style={{ opacity: c.status === 'REJECTED' ? 0.55 : 1 }}>
+              <td style={cell}><code>{c.label}</code><div style={{ color: 'var(--text-muted)' }}>parent {tn(c.parent)} → child {tn(c.child)} · {c.cardinality}</div></td>
+              <td style={cell}>{c.datatype_class}<div style={{ color: 'var(--text-muted)' }}>{(c.ptypes || []).join(',')} / {(c.ctypes || []).join(',')}{c.conv && c.conv.length > 0 && ' · ' + c.conv.map(x => x.strategy).join(',')}</div></td>
+              <td style={cell}><b>{c.rank_score}</b></td>
+              <td style={cell}><b>{c.classification}</b>{c.status === 'REJECTED' && ' (rejected)'}</td>
+              <td style={cell}>{!v ? 'Not validated' : v.status !== 'VALIDATED' ? v.status + (v.error ? ': ' + v.error : '') + ' (unvalidated, not disproven)' : `${v.match_pct}% of ${v.child_rows} child rows match${v.sampled ? ' (sampled)' : ''}; conversion failures ${v.conversion_failure_pct}%; parent unique ${v.parent_unique_pct != null ? v.parent_unique_pct + '%' : 'n/a'}`}</td>
+              <td style={{ ...cell, whiteSpace: 'nowrap' }}>
+                <button className="btn btn-sm" disabled={!!busy} onClick={() => post('/api/schema/relationships/validate', c, {}, 'v')}>{busy === c.rel_id + 'v' ? 'Validating…' : 'Validate Candidate'}</button>{' '}
+                {c.status === 'CONFIRMED' ? <button className="btn btn-sm" onClick={() => del(c.rel_id, 'confirm')}>Remove confirmation</button>
+                  : c.status === 'REJECTED' ? <button className="btn btn-sm" onClick={() => del(c.rel_id, 'reject')}>Undo reject</button>
+                  : <><button className="btn btn-sm btn-primary" disabled={!!busy} onClick={() => post('/api/schema/relationships/confirm', c, { strategy: (c.conv && c.conv[0] && c.conv[0].strategy) || 'DIRECT' }, 'c')}>Confirm Relationship</button>{' '}
+                    <button className="btn btn-sm" disabled={!!busy} onClick={() => { const r = prompt('Reason (optional)') ; if (r !== null) post('/api/schema/relationships/reject', c, { reason: r }, 'r') }}>Reject Candidate</button></>}{' '}
+                <button className="btn btn-sm" onClick={() => setShow({ c, what: 'ev' })}>View Evidence</button>{' '}
+                <button className="btn btn-sm" onClick={() => setShow({ c, what: 'sql' })}>View Generated SQL</button>
+              </td></tr> })}</tbody></table>}
+          {d.explanations && d.explanations.length > 0 && <div style={{ fontSize: 11 }}><b>Why this ranking</b>{d.explanations.map((x, i) => <div key={i} style={{ marginLeft: 8 }}>• {x}</div>)}</div>}
+          {show && <div style={{ ...box, fontSize: 11 }}><div style={{ display: 'flex' }}><b>{show.what === 'sql' ? 'Generated SQL' : 'Evidence'}: {show.c.label}</b><button onClick={() => setShow(null)} style={{ marginLeft: 'auto', border: 'none', background: 'none', cursor: 'pointer', color: 'var(--text)' }}>✕</button></div>
+            {show.what === 'sql' ? <><pre style={{ whiteSpace: 'pre-wrap', fontSize: 10 }}>{show.c.sql}</pre>{show.c.conversion_ambiguous && <div>⚠ Conversion direction is ambiguous.</div>}{d.ambiguous && <div>⚠ Several mappings are plausible - confirm one first.</div>}<button className="btn btn-sm" onClick={() => navigator.clipboard && navigator.clipboard.writeText(show.c.sql)}>Copy SQL</button></>
+              : (show.c.final_evidence || show.c.evidence || []).map((x, i) => <div key={i} style={{ marginLeft: 8 }}>{x.score != null ? (x.score >= 0 ? '+' : '') + x.score : '•'} {x.note || x.type}</div>)}</div>}
+        </>}
+      </div>
+    </div>
+  )
+}
+
+function ConversionRules({ cfg, setCfg }) {
+  const rules = cfg.conv_rules || [], set = (i, k, v) => setCfg({ ...cfg, conv_rules: rules.map((r, j) => j === i ? { ...r, [k]: v } : r) })
+  const rel = (list, kind) => list && list.length > 0 && <div><b style={{ fontSize: 11 }}>{kind === 'confirm' ? 'Confirmed' : 'Rejected'} relationships</b>
+    {list.map(r => <div key={r.id} style={{ fontSize: 11, display: 'flex', gap: 6 }}><span style={{ flex: 1 }}>{r.parent.split('.')[1]}.{r.pcols.join(',')} ← {r.child.split('.')[1]}.{r.ccols.join(',')}{r.strategy && r.strategy !== 'DIRECT' ? ' (' + r.strategy + ')' : ''}</span>
+      <button className="btn btn-sm" onClick={() => setCfg({ ...cfg, [kind === 'confirm' ? 'confirmed' : 'rejected']: list.filter(x => x.id !== r.id) })}>Remove</button></div>)}</div>
+  return (
+    <div>
+      <b style={{ fontSize: 11 }}>Datatype conversion rules</b>
+      <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>Predefined strategies only (SAFE_TO_NUMBER, TO_CHAR). Disabled rules make that datatype pair INCOMPATIBLE.</div>
+      {rules.map((r, i) => <div key={r.id} style={{ display: 'flex', gap: 6, fontSize: 11, alignItems: 'center' }}>
+        <input type="checkbox" checked={!!r.enabled} onChange={e => set(i, 'enabled', e.target.checked)} />
+        <span style={{ flex: 1 }}>{r.source} → {r.target} <code>{r.strategy}</code> <span style={{ color: 'var(--text-muted)' }}>{r.description}</span></span>
+        penalty <input type="number" min="0" value={r.penalty} onChange={e => set(i, 'penalty', Number(e.target.value))} style={{ width: 55 }} /></div>)}
+      {rel(cfg.confirmed, 'confirm')}{rel(cfg.rejected, 'reject')}
     </div>
   )
 }
@@ -190,6 +257,7 @@ export function RankingConfig({ onClose, onSaved }) {
             {list('col_excl', 'Excluded columns (inference)')}{list('tab_excl', 'Excluded tables')}
           </div>
           <InferenceWeights cfg={cfg} setCfg={setCfg} />
+          <ConversionRules cfg={cfg} setCfg={setCfg} />
           <NamingRules cfg={cfg} setCfg={setCfg} />
           {msg && <div style={{ fontSize: 11 }}>{msg}</div>}
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>

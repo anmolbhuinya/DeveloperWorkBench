@@ -46,20 +46,24 @@ class Keys(unittest.TestCase):
 
 class Types(unittest.TestCase):
     def test_compat(self):
-        self.assertEqual(inf.type_compat(ci("NUMBER", None, 10, 0), ci("NUMBER", None, 12, 0)), "COMPATIBLE")
-        self.assertEqual(inf.type_compat(ci("VARCHAR2", 20), ci("VARCHAR2", 30)), "POTENTIAL")
-        self.assertEqual(inf.type_compat(ci("NUMBER"), ci("DATE")), "INCOMPATIBLE")
-        self.assertEqual(inf.type_compat(ci("DATE"), ci("TIMESTAMP(6)")), "POTENTIAL")
+        cr = inf.DEFAULT_CONV
+        self.assertEqual(inf.classify_types(ci("NUMBER", None, 10, 0), ci("NUMBER", None, 10, 0), cr)["cls"], "EXACT")
+        self.assertEqual(inf.classify_types(ci("NUMBER", None, 10, 0), ci("NUMBER", None, 12, 0), cr)["cls"], "COMPATIBLE")
+        self.assertEqual(inf.classify_types(ci("VARCHAR2", 20), ci("VARCHAR2", 30), cr)["cls"], "COMPATIBLE")
+        self.assertEqual(inf.classify_types(ci("VARCHAR2", 20), ci("NUMBER"), cr)["cls"], "CONVERTIBLE")
+        self.assertEqual(inf.classify_types(ci("NUMBER"), ci("VARCHAR2", 20), cr)["cls"], "CONVERTIBLE")
+        self.assertEqual(inf.classify_types(ci("DATE"), ci("NUMBER"), cr)["cls"], "INCOMPATIBLE")
+        self.assertEqual(inf.classify_types(ci("CLOB"), ci("CLOB"), cr)["cls"], "INCOMPATIBLE")
 
 class Scoring(unittest.TestCase):
     def setUp(self): self.m, self.c = meta(), cfg()
     def cand(self, p, pc, ch, cc): return {"parent": p, "child": ch, "pcols": pc, "ccols": cc, "ambiguous": False}
     def test_product_benefit_plan(self):
         r = inf.score_candidate(self.cand("S.PRODUCT", ["HCC_PROD_ID"], "S.BENEFIT_PLAN", ["PROD_ID"]), self.m, self.c, R)
-        self.assertEqual({e["type"] for e in r["evidence"]}, {"NORMALIZED_NAME_MATCH", "PARENT_PRIMARY_KEY", "DATATYPE_COMPATIBLE", "TABLE_NAME_CONTEXT"})
+        self.assertEqual({e["type"] for e in r["evidence"]}, {"NORMALIZED_NAME_MATCH", "PARENT_PRIMARY_KEY", "DATATYPE_EXACT", "TABLE_NAME_CONTEXT"})
         self.assertEqual(r["score"], 70); self.assertEqual(r["type"], "STRONG_INFERRED")
     def test_incompatible_rejected(self):
-        self.assertIsNone(inf.score_candidate(self.cand("S.PRODUCT", ["HCC_PROD_ID"], "S.NOISE", ["PROD_ID"]), self.m, self.c, R))
+        self.assertIsNone(inf.score_candidate(self.cand("S.MEMBER", ["MBR_ID"], "S.NOISE", ["MEMBER_ID"]), self.m, self.c, R))        # NUMBER vs DATE
     def test_thresholds_configurable(self):
         self.c["params"]["STRONG_INFERENCE_THRESHOLD"] = 90; self.c["params"]["WEAK_INFERENCE_THRESHOLD"] = 80
         r = inf.score_candidate(self.cand("S.PRODUCT", ["HCC_PROD_ID"], "S.BENEFIT_PLAN", ["PROD_ID"]), self.m, self.c, R)
@@ -77,7 +81,7 @@ class Graph(unittest.TestCase):
         e = es[("S.BENEFIT_PLAN", "S.PRODUCT")]
         self.assertEqual(e["type"], "STRONG_INFERRED"); self.assertEqual(e["info"]["cardinality"], "ONE_TO_MANY"); self.assertEqual(e["info"]["cardinality_basis"], "INFERRED_METADATA")
         self.assertIn(("S.ENROLL", "S.MEMBER"), es)                                  # MEMBER_ID <-> MBR_ID
-        self.assertNotIn(("S.NOISE", "S.PRODUCT"), es)                               # incompatible types
+        self.assertNotIn(("S.NOISE", "S.MEMBER"), es)                                # NUMBER vs DATE: incompatible
         self.assertFalse(any("CREATED_BY" in e["acols"] for e in self.g.edges))      # generic column excluded
     def test_path_through_inferred_only_when_enabled(self):
         self.m.fks = [("fk1", "S.BENEFIT", "S.BENEFIT_PLAN", ["BNFT_PLN_ID"], ["BENEFIT_PLAN_ID"])]

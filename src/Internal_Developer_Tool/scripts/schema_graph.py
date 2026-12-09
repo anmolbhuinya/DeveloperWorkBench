@@ -11,7 +11,7 @@ import schema_inference as inf
 CONFIG_NAME = "relationship_ranking_config.xlsx"
 SHEETS = ["RelationshipWeights", "RankingParameters", "ColumnExclusions", "TableExclusions", "ConfigurationMetadata"]
 DEFAULTS = {
-    "weights": {"FK": 1.0, "STRONG_INFERRED": 3.0, "WEAK_INFERRED": 6.0},
+    "weights": {"FK": 1.0, "CONFIRMED": 1.5, "VALIDATED_INFERRED": 2.0, "STRONG_INFERRED": 3.0, "WEAK_INFERRED": 6.0},
     "params": {"HOP_PENALTY": 0.5, "INFERRED_EDGE_PENALTY": 2.0, "MAX_PATHS": 5, "MAX_DEPTH": 10,
                "TIMEOUT_SECONDS": 10, "MAX_TABLES_PER_INFERRED_COLUMN": 40, "MAX_SELECTED_TABLES": 12, "MAX_NEIGHBOURS": 30, **inf.DEFAULT_PARAMS},
     "col_excl": ["CREATED_BY", "CREATED_DATE", "CREATED_ON", "CREATED_TS", "UPDATED_BY", "UPDATED_DATE", "UPDATED_ON", "UPDATED_TS",
@@ -20,7 +20,11 @@ DEFAULTS = {
     "tab_excl": [],
     "naming": inf.DEFAULT_RULES,
     "inf_weights": inf.DEFAULT_EVIDENCE,
+    "conv_rules": inf.DEFAULT_CONV,
+    "confirmed": [],
+    "rejected": [],
 }
+INFERRED_TYPES = ("STRONG_INFERRED", "WEAK_INFERRED", "VALIDATED_INFERRED")
 EVIDENCE_TYPES = [e["type"] for e in inf.DEFAULT_EVIDENCE]
 _IDENT = re.compile(r"^[A-Za-z][A-Za-z0-9_$#]{0,127}$")
 
@@ -56,6 +60,16 @@ def _write_cfg(path, cfg, version, who="DWB"):
     for r in cfg.get("naming", []): ws.append([r["id"], r["type"], r["pattern"], r["replacement"], r["priority"], "TRUE" if r["enabled"] else "FALSE", r["description"]])
     ws = wb.create_sheet("InferenceWeights"); ws.append(["EvidenceType", "Score", "Enabled", "Description"])
     for r in cfg.get("inf_weights", []): ws.append([r["type"], r["score"], "TRUE" if r["enabled"] else "FALSE", r["description"]])
+    ws = wb.create_sheet("DatatypeConversionRules"); ws.append(["RuleID", "SourceType", "TargetType", "ConversionStrategy", "Enabled", "Penalty", "RequiresValidation", "Description"])
+    for r in cfg.get("conv_rules", []): ws.append([r["id"], r["source"], r["target"], r["strategy"], "TRUE" if r["enabled"] else "FALSE", r["penalty"], "TRUE" if r["requires_validation"] else "FALSE", r["description"]])
+    ws = wb.create_sheet("ConfirmedRelationships"); ws.append(["RelationshipID", "ParentSchema", "ParentTable", "ParentColumns", "ChildSchema", "ChildTable", "ChildColumns", "ConversionStrategy", "Enabled", "ConfirmedBy", "ConfirmedAt", "Description"])
+    for r in cfg.get("confirmed", []):
+        ps, pt = r["parent"].split(".", 1); cs, ct = r["child"].split(".", 1)
+        ws.append([r["id"], ps, pt, ";".join(r["pcols"]), cs, ct, ";".join(r["ccols"]), r["strategy"], "TRUE" if r["enabled"] else "FALSE", r["by"], r["at"], r["description"]])
+    ws = wb.create_sheet("RejectedRelationships"); ws.append(["RelationshipID", "ParentSchema", "ParentTable", "ParentColumns", "ChildSchema", "ChildTable", "ChildColumns", "RejectedBy", "RejectedAt", "Reason"])
+    for r in cfg.get("rejected", []):
+        ps, pt = r["parent"].split(".", 1); cs, ct = r["child"].split(".", 1)
+        ws.append([r["id"], ps, pt, ";".join(r["pcols"]), cs, ct, ";".join(r["ccols"]), r["by"], r["at"], r["reason"]])
     ws = wb.create_sheet(SHEETS[4]); ws.append(["Key", "Value"])
     ws.append(["Version", version]); ws.append(["LastModified", _dt.datetime.now().isoformat(timespec="seconds")]); ws.append(["ModifiedBy", who])
     tmp = str(path) + ".tmp"
@@ -85,6 +99,7 @@ def _read_cfg(path):
         for k, v in cfg["params"].items():
             if v < 0: raise ValueError("negative parameter " + k)
         cfg["naming"], cfg["inf_weights"] = _read_inference_sheets(wb)
+        cfg["conv_rules"], cfg["confirmed"], cfg["rejected"] = _read_extra_sheets(wb)
         cfg["meta"] = {"version": int(float(meta.get("Version", 1) or 1)), "modified": str(meta.get("LastModified", "")), "by": str(meta.get("ModifiedBy", ""))}
         return cfg
     finally:
@@ -105,6 +120,7 @@ def _read_inference_sheets(wb):
     ev = {e["type"]: dict(e) for e in DEFAULTS["inf_weights"]}
     for r in er or []:
         k = str(r[0]).strip().upper()
+        if k == "HIGH_DATA_MATCH": k = "HIGH_MATCH_COVERAGE"            # name used before cross-datatype validation existed
         if k in ev:
             try: ev[k]["score"] = float(r[1])
             except Exception: pass
@@ -113,12 +129,62 @@ def _read_inference_sheets(wb):
     return naming, [ev[t] for t in EVIDENCE_TYPES]
 
 
+def _read_extra_sheets(wb):
+    """DatatypeConversionRules / ConfirmedRelationships / RejectedRelationships: optional, so older workbooks still load."""
+    rows = lambda n: [r for r in wb[n].iter_rows(min_row=2, values_only=True) if r and r[0] is not None and str(r[0]).strip()] if n in wb.sheetnames else None
+    g = lambda r, i: r[i] if len(r) > i else None
+    cr = rows("DatatypeConversionRules")
+    conv = copy_list(DEFAULTS["conv_rules"])
+    if cr is not None:
+        conv, _e = inf.validate_conv_rules([{"id": r[0], "source": g(r, 1), "target": g(r, 2), "strategy": g(r, 3), "enabled": _truthy(g(r, 4)) if g(r, 4) is not None else True,
+                                             "penalty": g(r, 5) or 0, "requires_validation": _truthy(g(r, 6)) if g(r, 6) is not None else False, "description": g(r, 7) or ""} for r in cr])
+    def rel(rs, kind):
+        out = []
+        for r in rs or []:
+            try:
+                d = {"id": str(r[0]), "parent": "%s.%s" % (g(r, 1), g(r, 2)), "pcols": _cols_in(g(r, 3)), "child": "%s.%s" % (g(r, 4), g(r, 5)), "ccols": _cols_in(g(r, 6))}
+                if kind == "confirmed": d.update(strategy=g(r, 7) or "DIRECT", enabled=_truthy(g(r, 8)) if g(r, 8) is not None else True, by=g(r, 9) or "", at=str(g(r, 10) or ""), description=g(r, 11) or "")
+                else: d.update(by=g(r, 7) or "", at=str(g(r, 8) or ""), reason=g(r, 9) or "")
+                out.append(d)
+            except Exception: pass
+        return validate_relationships(out, kind)[0]                      # rows that no longer pass the shape check are dropped, not trusted
+    return conv, rel(rows("ConfirmedRelationships"), "confirmed"), rel(rows("RejectedRelationships"), "rejected")
+
+
+def _cols_in(v): return [x.strip().upper() for x in str(v or "").split(";") if x.strip()]
+
+
+def validate_relationships(rows, kind):
+    """Shape check of confirmed / rejected relationship rows (no database needed): identifiers, column counts, known strategy, unique id. -> (clean, errors)"""
+    out, errs, ids = [], [], set()
+    for n, r in enumerate(rows or [], 1):
+        try:
+            parent, child = [str(r[k]).strip().upper() for k in ("parent", "child")]
+            pc, cc = [[str(x).strip().upper() for x in r[k]] for k in ("pcols", "ccols")]
+            for t in (parent, child):
+                o, _, tn = t.partition(".")
+                if not (_IDENT.match(o) and _IDENT.match(tn)): raise ValueError("table must be SCHEMA.TABLE")
+            if not pc or len(pc) != len(cc) or not all(_IDENT.match(x) for x in pc + cc): raise ValueError("column lists must be valid, non-empty and of equal length")
+            rid = str(r.get("id") or inf.rel_id(parent, pc, child, cc)).upper()
+            if rid in ids: raise ValueError("duplicate relationship")
+            ids.add(rid)
+            row = {"id": rid, "parent": parent, "pcols": pc, "child": child, "ccols": cc, "by": str(r.get("by", ""))[:60], "at": str(r.get("at", ""))[:30]}
+            if kind == "confirmed":
+                st = str(r.get("strategy", "DIRECT")).strip().upper()
+                if st not in inf.STRATEGIES: raise ValueError("unsupported conversion strategy %s" % st)
+                row.update(strategy=st, enabled=_truthy(r.get("enabled", True)), description=str(r.get("description", "") or "")[:200])
+            else: row["reason"] = str(r.get("reason", "") or "")[:200]
+            out.append(row)
+        except (KeyError, ValueError, TypeError) as e: errs.append("%s relationship %d: %s" % (kind, n, e))
+    return out, errs
+
+
 def copy_list(rows): return [dict(r) for r in rows]
 
 
 def _copy_defaults():
     return {"weights": dict(DEFAULTS["weights"]), "params": dict(DEFAULTS["params"]), "col_excl": list(DEFAULTS["col_excl"]), "tab_excl": list(DEFAULTS["tab_excl"]),
-            "naming": copy_list(DEFAULTS["naming"]), "inf_weights": copy_list(DEFAULTS["inf_weights"])}
+            "naming": copy_list(DEFAULTS["naming"]), "inf_weights": copy_list(DEFAULTS["inf_weights"]), "conv_rules": copy_list(DEFAULTS["conv_rules"]), "confirmed": [], "rejected": []}
 
 
 def load_config(base):
@@ -150,8 +216,13 @@ def save_config(base, cfg, who="DWB"):
     for r in (cfg["inf_weights"] if "inf_weights" in cfg else cur["inf_weights"]):
         k = str(r.get("type", "")).strip().upper()
         if k not in ev: raise ValueError("unknown evidence type: %s" % k)
-        ev[k].update(score=_num(r.get("score", 0), k), enabled=_truthy(r.get("enabled", True)), description=str(r.get("description", ev[k]["description"]))[:200])
+        ev[k].update(score=_score(r.get("score", 0), k), enabled=_truthy(r.get("enabled", True)), description=str(r.get("description", ev[k]["description"]))[:200])
     clean["inf_weights"] = [ev[t] for t in EVIDENCE_TYPES]
+    clean["conv_rules"], errs = inf.validate_conv_rules(cfg["conv_rules"] if "conv_rules" in cfg else cur["conv_rules"])
+    if errs: raise ValueError("Datatype conversion rules: " + "; ".join(errs))
+    for kind in ("confirmed", "rejected"):                                                   # managed through confirm_relationship / reject_relationship; a plain config save keeps them
+        clean[kind], errs = validate_relationships(cfg[kind] if kind in cfg else cur[kind], kind)
+        if errs: raise ValueError("; ".join(errs))
     if clean["params"].get("WEAK_INFERENCE_THRESHOLD", 0) > clean["params"].get("STRONG_INFERENCE_THRESHOLD", 0): raise ValueError("WEAK_INFERENCE_THRESHOLD must not exceed STRONG_INFERENCE_THRESHOLD")
     import filelock
     with _cfg_lock, filelock.FileLock(str(p) + ".lock", timeout=10):
@@ -164,6 +235,13 @@ def save_config(base, cfg, who="DWB"):
             for old in sorted(bdir.glob("*.bak"))[:-10]: old.unlink(missing_ok=True)
         _write_cfg(p, clean, ver, who)
     return load_config(base)
+
+
+def _score(v, k):
+    try: f = float(v)
+    except Exception: raise ValueError("%s must be a number" % k)
+    if not -1000 <= f <= 1000: raise ValueError("%s out of range" % k)
+    return int(f) if f == int(f) else f
 
 
 def _num(v, k):
@@ -241,31 +319,71 @@ class SchemaGraph:
         if not meta.keys and meta.pks: meta.keys = {t: [(tuple(sorted(c)), "P")] for t, c in meta.pks.items()}
         self.meta_keys = meta.keys
         rules = cfg.get("naming", [])
+        self.meta = meta
+        self.validation = {}                                       # data profiles by relationship id (dropped whenever the graph is rebuilt)
         fk_maps = set()
         for name, a, b, ac, bc in meta.fks:
             if a == b or not ok(a) or not ok(b): continue
             card, basis = inf.cardinality(meta, b, bc, a, ac, declared=True)
             self._add(a, b, "FK", ac, bc, name, {"evidence": [{"type": "DECLARED_FK", "score": None, "note": "Foreign key constraint " + name}],
                                                  "norm_a": [inf.normalize_column(c, rules) for c in ac], "norm_b": [inf.normalize_column(c, rules) for c in bc],
-                                                 "cardinality": card, "cardinality_basis": basis})
+                                                 "cardinality": card, "cardinality_basis": basis, "rel_id": inf.rel_id(b, bc, a, ac), "origin": "ORACLE_FK",
+                                                 "a_types": [inf.colinfo(meta, a, c).get("type") for c in ac], "b_types": [inf.colinfo(meta, b, c).get("type") for c in bc]})
             fk_maps.add((a, b, tuple(ac), tuple(bc)))
         self.fk_count = len(self.edges)
-        # inferred relationships: candidates from an inverted index of normalized names, scored with the configured evidence weights
+        # user-confirmed relationships (ConfirmedRelationships sheet): their own edge type, never presented as an Oracle FK
+        have, self.invalid_confirmed, conf_ids = set(fk_maps), [], set()
+        for r in cfg.get("confirmed", []):
+            if not r.get("enabled", True): continue
+            err = check_mapping(self, r["parent"], r["pcols"], r["child"], r["ccols"], r["strategy"])
+            if err: self.invalid_confirmed.append({"id": r["id"], "error": err}); continue
+            k = (r["child"], r["parent"], tuple(r["ccols"]), tuple(r["pcols"]))
+            if k in fk_maps: continue                                              # the same mapping is already a declared FK, which takes precedence
+            card, basis = inf.cardinality(meta, r["parent"], r["pcols"], r["child"], r["ccols"])
+            conv = conv_for_strategy(r["strategy"], [inf.colinfo(meta, r["parent"], c).get("type") for c in r["pcols"]], [inf.colinfo(meta, r["child"], c).get("type") for c in r["ccols"]])
+            self._add(r["child"], r["parent"], "CONFIRMED", r["ccols"], r["pcols"], "confirmed:" + r["id"],
+                      {"evidence": [{"type": "USER_CONFIRMED", "score": None, "note": "Confirmed by %s%s" % (r.get("by") or "a user", " on " + r["at"] if r.get("at") else "")}],
+                       "norm_a": [inf.normalize_column(c, rules) for c in r["ccols"]], "norm_b": [inf.normalize_column(c, rules) for c in r["pcols"]],
+                       "cardinality": card, "cardinality_basis": "INFERRED_METADATA" if card != "UNKNOWN" else "UNKNOWN", "rel_id": r["id"], "origin": "USER_CONFIRMED",
+                       "conv": conv, "conversion_strategy": r["strategy"], "confirmed_by": r.get("by"), "confirmed_at": r.get("at"), "description": r.get("description", ""),
+                       "a_types": [inf.colinfo(meta, r["child"], c).get("type") for c in r["ccols"]], "b_types": [inf.colinfo(meta, r["parent"], c).get("type") for c in r["pcols"]]})
+            have.add(k); conf_ids.add(r["id"])
+        rej = {r["id"] for r in cfg.get("rejected", [])}
+        # inferred relationships: candidates from an inverted index of normalized names (cross-datatype ones included), scored with the configured evidence weights
         cands, _norm = inf.generate_candidates(meta, cfg, rules)
-        rej = 0
+        scored, nrej, suppressed = [], 0, 0
         for c in cands:
-            if (c["child"], c["parent"], tuple(c["ccols"]), tuple(c["pcols"])) in fk_maps: continue          # the same column mapping is already a declared FK
+            k = (c["child"], c["parent"], tuple(c["ccols"]), tuple(c["pcols"]))
+            if k in have: continue                                                  # already an FK / confirmed edge with this exact mapping
+            rid = inf.rel_id(c["parent"], c["pcols"], c["child"], c["ccols"])
+            if rid in rej: suppressed += 1; continue                                # the user rejected this mapping
             sc = inf.score_candidate(c, meta, cfg, rules)
-            if not sc or sc["type"] == "REJECTED": rej += 1; continue
-            card, basis = inf.cardinality(meta, c["parent"], c["pcols"], c["child"], c["ccols"])
-            self._add(c["child"], c["parent"], sc["type"], c["ccols"], c["pcols"], "inferred:" + ",".join(c["pcols"]),
-                      {"score": sc["score"], "evidence": sc["evidence"], "norm_a": sc["norm_child"], "norm_b": sc["norm_parent"],
-                       "cardinality": card, "cardinality_basis": basis, "ambiguous_direction": c["ambiguous"], "parent_key": sc["parent_key"]})
+            if not sc or sc["type"] == "REJECTED": nrej += 1; continue
+            sc["rel_id"] = rid; scored.append(sc)
+        per, cap = {}, int(cfg["params"].get("MAX_CANDIDATES_PER_TABLE_PAIR", 5))
+        scored.sort(key=lambda c: (-c["score"], c["rel_id"]))
+        margin = cfg["params"].get("AMBIGUITY_MARGIN", 15); kept = []
+        for sc in scored:                                                           # keep the best few mappings per table pair, never just the closest name match
+            pk = frozenset((sc["parent"], sc["child"]))
+            if len(per.setdefault(pk, [])) >= cap: continue
+            per[pk].append(sc); kept.append(sc)
+        for sc in kept:
+            grp = per[frozenset((sc["parent"], sc["child"]))]
+            card, basis = inf.cardinality(meta, sc["parent"], sc["pcols"], sc["child"], sc["ccols"])
+            self._add(sc["child"], sc["parent"], sc["type"], sc["ccols"], sc["pcols"], "inferred:" + ",".join(sc["pcols"]),
+                      {"score": sc["score"], "evidence": sc["evidence"], "norm_a": sc["norm_child"], "norm_b": sc["norm_parent"], "cardinality": card, "cardinality_basis": basis,
+                       "ambiguous_direction": sc["ambiguous"], "parent_key": sc["parent_key"], "rel_id": sc["rel_id"], "origin": "INFERRED", "datatype_class": sc["datatype_class"],
+                       "conv": sc["conv"], "requires_validation": sc["requires_validation"], "conversion_ambiguous": sc["conversion_ambiguous"],
+                       "a_types": sc["ctypes"], "b_types": sc["ptypes"], "competing": len(grp) - 1,
+                       "ambiguous": len(grp) > 1 and any(o is not sc and abs(o["score"] - sc["score"]) <= margin for o in grp)})
         self.bridges = sorted(inf.bridge_tables(meta, [e for e in self.edges if e["type"] == "FK"]))
-        self.validation = {}
-        self.stats = {"tables": len(self.nodes), "fk_edges": self.fk_count, "inferred_edges": len(self.edges) - self.fk_count,
+        self.stats = {"tables": len(self.nodes), "fk_edges": self.fk_count, "confirmed_edges": sum(1 for e in self.edges if e["type"] == "CONFIRMED"),
+                      "inferred_edges": sum(1 for e in self.edges if e["type"] in INFERRED_TYPES),
                       "strong_inferred": sum(1 for e in self.edges if e["type"] == "STRONG_INFERRED"), "weak_inferred": sum(1 for e in self.edges if e["type"] == "WEAK_INFERRED"),
-                      "rejected_candidates": rej, "bridge_tables": len(self.bridges), "components": self._components(), "built": self.built}
+                      "cross_datatype_edges": sum(1 for e in self.edges if (e["info"] or {}).get("datatype_class") == "CONVERTIBLE"),
+                      "rejected_candidates": nrej, "user_rejected_suppressed": suppressed, "invalid_confirmed": len(self.invalid_confirmed), "bridge_tables": len(self.bridges),
+                      "components": self._components(), "built": self.built}
+        self.timings = {"candidates": len(cands)}
 
     def _add(self, a, b, kind, ac, bc, name, info=None):
         e = {"id": len(self.edges), "a": a, "b": b, "type": kind, "acols": list(ac), "bcols": list(bc), "name": name, "info": info or {}}
@@ -285,11 +403,21 @@ class SchemaGraph:
         return n
 
     # ---- path search
-    def cost(self, e, cfg, inferred):
-        p, w = cfg["params"], cfg["weights"]
-        return w.get(e["type"], 1.0) + p["HOP_PENALTY"] + (p["INFERRED_EDGE_PENALTY"] if e["type"] != "FK" else 0.0)
+    def etype(self, e):
+        """The type used for ranking: an inferred edge whose data profile showed high coverage counts as VALIDATED_INFERRED (the stored type is unchanged)."""
+        t, v = e["type"], self.validation.get((e.get("info") or {}).get("rel_id"))
+        return "VALIDATED_INFERRED" if t in ("STRONG_INFERRED", "WEAK_INFERRED") and v and v.get("status") == "VALIDATED" and v.get("high_match") else t
 
-    def k_paths(self, src, dst, cfg, inferred, k, depth, deadline):
+    def cost(self, e, cfg, inferred):
+        p, w = cfg["params"], cfg["weights"]; t = self.etype(e)
+        return w.get(t, 1.0) + p["HOP_PENALTY"] + (p["INFERRED_EDGE_PENALTY"] if t in INFERRED_TYPES else 0.0)
+
+    @staticmethod
+    def edge_ok(e, inferred, confirmed=True):
+        t = e["type"]
+        return t == "FK" or (t == "CONFIRMED" and confirmed) or (t in INFERRED_TYPES and inferred)
+
+    def k_paths(self, src, dst, cfg, inferred, k, depth, deadline, confirmed=True):
         """K cheapest simple paths (uniform-cost enumeration over positive costs). -> (paths, status)"""
         heap, out, n = [(0.0, 0, [src], [])], [], 1
         while heap:
@@ -302,7 +430,7 @@ class SchemaGraph:
                 continue
             if len(es) >= depth: continue
             for e in self.adj.get(u, ()):
-                if not inferred and e["type"] != "FK": continue
+                if not self.edge_ok(e, inferred, confirmed): continue
                 v = e["b"] if e["a"] == u else e["a"]
                 if v in nodes: continue
                 n += 1
@@ -311,25 +439,38 @@ class SchemaGraph:
 
     def score(self, es, cfg):
         p, w = cfg["params"], cfg["weights"]
-        sw = sum(w.get(e["type"], 1.0) for e in es); hp = len(es) * p["HOP_PENALTY"]
-        inf = sum(1 for e in es if e["type"] != "FK"); ip = inf * p["INFERRED_EDGE_PENALTY"]
+        sw = sum(w.get(self.etype(e), 1.0) for e in es); hp = len(es) * p["HOP_PENALTY"]
+        n_inf = sum(1 for e in es if self.etype(e) in INFERRED_TYPES); ip = n_inf * p["INFERRED_EDGE_PENALTY"]
         return {"total": round(sw + hp + ip, 4), "edge_weights": round(sw, 4), "hop_penalty": round(hp, 4), "inferred_penalty": round(ip, 4),
-                "hops": len(es), "inferred_edges": inf}
+                "hops": len(es), "inferred_edges": n_inf, "confirmed_edges": sum(1 for e in es if e["type"] == "CONFIRMED")}
 
 
-def join_text(e):
-    return " AND ".join("%s.%s = %s.%s" % (e["b"], y, e["a"], x) for x, y in zip(e["acols"], e["bcols"]))
+def join_condition(e, qa, qb, quote=True, version=None):
+    """ON condition for edge e (a = child side, b = parent side); qa / qb are the aliases. A converted column is wrapped with its predefined strategy only."""
+    q = qident if quote else (lambda x: x)
+    convs, parts = (e.get("info") or {}).get("conv") or [], []
+    for i, (x, y) in enumerate(zip(e["acols"], e["bcols"])):
+        c = convs[i] if i < len(convs) else None
+        ce, pe = "%s.%s" % (qa, q(x)), "%s.%s" % (qb, q(y))
+        if c and c["side"] == "child": ce = inf.render_conv(c["strategy"], ce, version)
+        if c and c["side"] == "parent": pe = inf.render_conv(c["strategy"], pe, version)
+        parts.append("%s = %s" % (pe, ce))
+    return " AND ".join(parts)
+
+
+def join_text(e): return join_condition(e, e["a"], e["b"], quote=False)
 
 
 def _edge_out(e):
-    out = {"id": e["id"], "from": e["a"], "to": e["b"], "type": e["type"], "label": ", ".join(e["acols"]) + " → " + ", ".join(e["bcols"]),
-           "kind": "inferred" if e["type"] != "FK" else "", "name": e["name"], "a_cols": e["acols"], "b_cols": e["bcols"], "join": join_text(e)}
+    t = e["type"]
+    out = {"id": e["id"], "from": e["a"], "to": e["b"], "type": t, "label": ", ".join(e["acols"]) + " → " + ", ".join(e["bcols"]),
+           "kind": "confirmed" if t == "CONFIRMED" else "inferred" if t in INFERRED_TYPES else "", "name": e["name"], "a_cols": e["acols"], "b_cols": e["bcols"], "join": join_text(e)}
     out.update(e.get("info") or {})
     return out
 
 
 def build_sql(order, es):
-    """Oracle JOIN over tables in `order` (connected through edges `es`); text only, never executed."""
+    """Oracle JOIN over tables in `order` (connected through edges `es`); text only, never executed. A cross-datatype join carries its explicit conversion strategy."""
     if not order: return ""
     al = {t: "t%d" % (i + 1) for i, t in enumerate(order)}
     done, parts = {order[0]}, ["SELECT *\nFROM %s %s" % (_qn(order[0]), al[order[0]])]
@@ -338,13 +479,18 @@ def build_sql(order, es):
         prog = False
         for e in list(pend):
             a, b = e["a"], e["b"]
-            if (a in done) == (b in done): 
+            if (a in done) == (b in done):
                 if a in done and b in done: pend.remove(e)
                 continue
             new = b if a in done else a
-            on = " AND ".join("%s.%s = %s.%s" % (al[e["a"]], qident(x), al[e["b"]], qident(y)) for x, y in zip(e["acols"], e["bcols"]))
-            note = "" if e["type"] == "FK" else "-- inferred relationship (%s, score %s, %s) - verify before relying on it\n" % (e["type"], (e.get("info") or {}).get("score"), (e.get("info") or {}).get("cardinality", "UNKNOWN"))
-            parts.append("%sJOIN %s %s ON %s" % (note, _qn(new), al[new], on))
+            on = join_condition(e, al[e["a"]], al[e["b"]])
+            info, notes = e.get("info") or {}, []
+            if e["type"] == "CONFIRMED": notes.append("-- relationship confirmed by %s (not an Oracle foreign key)" % (info.get("confirmed_by") or "a user"))
+            elif e["type"] != "FK": notes.append("-- inferred relationship (%s, score %s, %s) - verify before relying on it" % (e["type"], info.get("score"), info.get("cardinality", "UNKNOWN")))
+            for c in {(c["strategy"], c["side"]) for c in info.get("conv") or [] if c}:
+                notes.append("-- conversion %s on the %s column: %s" % (c[0], c[1].upper(), inf.STRATEGIES[c[0]]) + (" Oracle 12.2+ syntax; older versions need the REGEXP_LIKE form." if c[0] == "SAFE_TO_NUMBER" else ""))
+            if info.get("conversion_ambiguous"): notes.append("-- AMBIGUOUS: another conversion (the other direction) is also possible - confirm the relationship with an explicit strategy before using this join")
+            parts.append("%sJOIN %s %s ON %s" % ("".join(n + "\n" for n in notes), _qn(new), al[new], on))
             done.add(new); pend.remove(e); prog = True
         if not prog: break
     return "\n".join(parts) + "\n"
@@ -353,8 +499,9 @@ def build_sql(order, es):
 def _qn(t): o, n = t.split(".", 1); return "%s.%s" % (qident(o), qident(n))
 
 
-def find(graph, tables, cfg, inferred=False, max_paths=None, depth=None, timeout=None):
+def find(graph, tables, cfg, inferred=False, max_paths=None, depth=None, timeout=None, confirmed=None):
     p = cfg["params"]
+    confirmed = bool(p.get("INCLUDE_CONFIRMED_IN_PATHS", 1)) if confirmed is None else bool(confirmed)
     k = max(1, min(int(max_paths or p["MAX_PATHS"]), 50)); depth = max(1, min(int(depth or p["MAX_DEPTH"]), 30))
     timeout = max(1, min(float(timeout or p["TIMEOUT_SECONDS"]), 120)); deadline = time.time() + timeout
     terms = []
@@ -364,9 +511,9 @@ def find(graph, tables, cfg, inferred=False, max_paths=None, depth=None, timeout
         if t not in terms: terms.append(t)
     if len(terms) < 2: raise ValueError("select at least two tables")
     if len(terms) > int(p["MAX_SELECTED_TABLES"]): raise ValueError("too many tables (max %d)" % int(p["MAX_SELECTED_TABLES"]))
-    res = {"selected": terms, "approximate": len(terms) > 2, "inferred": bool(inferred), "paths": [], "status": "OK", "groups": []}
+    res = {"selected": terms, "approximate": len(terms) > 2, "inferred": bool(inferred), "confirmed": confirmed, "paths": [], "status": "OK", "groups": []}
     if len(terms) == 2:
-        paths, st = graph.k_paths(terms[0], terms[1], cfg, inferred, k, depth, deadline)
+        paths, st = graph.k_paths(terms[0], terms[1], cfg, inferred, k, depth, deadline, confirmed)
         if not paths:
             res["status"] = st if st == "TIMEOUT" else "NO_CONNECTION"
             res["message"] = "No relationship found within %d hops%s." % (depth, "" if inferred else " using foreign keys only - try including inferred relationships")
@@ -385,7 +532,7 @@ def find(graph, tables, cfg, inferred=False, max_paths=None, depth=None, timeout
             sp = {}
             for i in range(len(grp)):
                 for j in range(i + 1, len(grp)):
-                    paths, st = graph.k_paths(grp[i], grp[j], cfg, inferred, 1, depth, deadline)
+                    paths, st = graph.k_paths(grp[i], grp[j], cfg, inferred, 1, depth, deadline, confirmed)
                     if st == "TIMEOUT": status = "TIMEOUT"
                     if paths: sp[(i, j)] = (sum(graph.cost(e, cfg, inferred) for e in paths[0][1]), paths[0])
             inT, tree_edges = {0}, {}
@@ -423,20 +570,152 @@ def find(graph, tables, cfg, inferred=False, max_paths=None, depth=None, timeout
     return res
 
 
+def _validate_edges(graph, edges, cfg, conn, force=False):
+    """Profile inferred edges (strongest metadata evidence first) within the configured limits; a profile is kept by relationship id until the graph is rebuilt."""
+    p = cfg["params"]; cap = int(p.get("MAX_CANDIDATES_VALIDATED", 20)); budget = time.time() + float(p.get("MAX_VALIDATION_SECONDS", 60)); minsc = p.get("MIN_SCORE_TO_VALIDATE", 20)
+    done = 0
+    for e in sorted(edges, key=lambda e: (-((e.get("info") or {}).get("score") or 0), e["id"])):
+        rid = (e.get("info") or {}).get("rel_id")
+        if e["type"] not in INFERRED_TYPES or not rid: continue
+        old = graph.validation.get(rid)
+        if old and old.get("status") == "VALIDATED" and not force: continue
+        if done >= cap: graph.validation[rid] = {"status": "SKIPPED", "note": "candidate limit (%d) reached" % cap}; continue
+        if ((e.get("info") or {}).get("score") or 0) < minsc: graph.validation[rid] = {"status": "SKIPPED", "note": "evidence score below %s" % minsc}; continue
+        if time.time() > budget: graph.validation[rid] = {"status": "SKIPPED", "note": "validation time budget used up"}; continue
+        graph.validation[rid] = inf.validate_data(conn, e, cfg); done += 1
+
+
 def validate_result(graph, res, cfg, conn):
-    """Optional: profile the inferred edges of a result against real data (bounded, read-only), most promising first."""
-    todo = sorted({e["id"]: e for e in res["edges"] if e["type"] != "FK"}.values(), key=lambda e: -(e.get("score") or 0))
-    cap = int(cfg["params"].get("MAX_CANDIDATES_VALIDATED", 20))
-    for i, o in enumerate(todo):
-        e = graph.edges[o["id"]]
-        if o["id"] not in graph.validation:
-            graph.validation[o["id"]] = inf.validate_data(conn, e, cfg) if i < cap else {"status": "SKIPPED", "note": "candidate limit (%d) reached" % cap}
+    """Optional: profile the inferred edges of a result against real data (bounded, read-only)."""
+    ids = {o["id"] for o in res["edges"] if o["type"] in INFERRED_TYPES}
+    _validate_edges(graph, [graph.edges[i] for i in ids], cfg, conn)
     for coll in [res["edges"]] + [p["edges"] for p in res["paths"]]:
         for o in coll:
-            v = graph.validation.get(o["id"])
-            if v and o["type"] != "FK": inf.apply_validation(o, v, cfg)
-    res["data_validation"] = {"requested": True, "validated": sum(1 for e in todo if graph.validation.get(e["id"], {}).get("status") == "VALIDATED")}
+            v = graph.validation.get(o.get("rel_id"))
+            if v and o["type"] in INFERRED_TYPES: inf.apply_validation(o, v, cfg)
+    res["data_validation"] = {"requested": True, "validated": sum(1 for i in ids if graph.validation.get(graph.edges[i]["info"].get("rel_id"), {}).get("status") == "VALIDATED")}
     return res
+
+
+# ---------------------------------------------------------------- confirmed / rejected relationships, candidate comparison
+def conv_for_strategy(strategy, ptypes, ctypes):
+    """The explicit per-column conversion of a chosen strategy: SAFE_TO_NUMBER converts the character-typed side, TO_CHAR the number-typed side."""
+    out = []
+    for pt, ct in zip(ptypes, ctypes):
+        fp, fc = inf._fam(pt), inf._fam(ct)
+        if strategy == "DIRECT": out.append(None)
+        elif strategy == "SAFE_TO_NUMBER": out.append({"strategy": strategy, "side": "parent" if fp == "CHAR" else "child", "rule_id": None, "penalty": 0, "requires_validation": False})
+        elif strategy == "TO_CHAR": out.append({"strategy": strategy, "side": "parent" if fp == "NUM" else "child", "rule_id": None, "penalty": 0, "requires_validation": False})
+        else: raise ValueError("unsupported conversion strategy: %s" % strategy)
+    return out
+
+
+def check_mapping(graph, parent, pcols, child, ccols, strategy):
+    """Does this mapping exist in the schema and does the strategy fit the datatypes? -> error text or None."""
+    m = graph.meta
+    for t in (parent, child):
+        if t not in m.tables: return "table %s does not exist" % t
+    if not pcols or len(pcols) != len(ccols): return "the column mappings are incomplete"
+    for t, cs in ((parent, pcols), (child, ccols)):
+        for c in cs:
+            if c not in (m.cols.get(t) or {}): return "column %s.%s does not exist" % (t, c)
+    if strategy not in inf.STRATEGIES: return "unsupported conversion strategy %s" % strategy
+    for a, b in zip(pcols, ccols):
+        fp, fc = inf._fam(inf.colinfo(m, parent, a).get("type")), inf._fam(inf.colinfo(m, child, b).get("type"))
+        ok = {"DIRECT": fp == fc and fp != "LOB", "SAFE_TO_NUMBER": {fp, fc} == {"CHAR", "NUM"}, "TO_CHAR": {fp, fc} == {"CHAR", "NUM"}}[strategy]
+        if not ok: return "strategy %s does not fit the datatypes of %s.%s and %s.%s" % (strategy, parent, a, child, b)
+    return None
+
+
+def _user():
+    try:
+        import getpass; return getpass.getuser()
+    except Exception: return "user"
+
+
+def confirm_relationship(base, graph, parent, pcols, child, ccols, strategy="DIRECT", description="", edit_id=None):
+    """Add / replace a confirmed relationship in the workbook (atomic, versioned, backed up through save_config)."""
+    parent, child = parent.upper(), child.upper(); pcols = [c.upper() for c in pcols]; ccols = [c.upper() for c in ccols]; strategy = (strategy or "DIRECT").upper()
+    err = check_mapping(graph, parent, pcols, child, ccols, strategy)
+    if err: raise ValueError(err)
+    cfg = load_config(base); rid = inf.rel_id(parent, pcols, child, ccols)
+    if any(r["id"] == rid and r["id"] != edit_id for r in cfg["confirmed"]): raise ValueError("this relationship is already confirmed")
+    row = {"id": rid, "parent": parent, "pcols": pcols, "child": child, "ccols": ccols, "strategy": strategy, "enabled": True, "by": _user(),
+           "at": _dt.datetime.now().isoformat(timespec="seconds"), "description": description}
+    cfg["confirmed"] = [r for r in cfg["confirmed"] if r["id"] not in (rid, edit_id)] + [row]
+    cfg["rejected"] = [r for r in cfg["rejected"] if r["id"] != rid]                # confirming undoes a rejection of the same mapping
+    return save_config(base, cfg)
+
+
+def unconfirm_relationship(base, rid):
+    cfg = load_config(base); n = len(cfg["confirmed"])
+    cfg["confirmed"] = [r for r in cfg["confirmed"] if r["id"] != rid.upper()]
+    if len(cfg["confirmed"]) == n: raise ValueError("no such confirmed relationship")
+    return save_config(base, cfg)
+
+
+def reject_relationship(base, graph, parent, pcols, child, ccols, reason=""):
+    parent, child = parent.upper(), child.upper(); pcols = [c.upper() for c in pcols]; ccols = [c.upper() for c in ccols]
+    err = check_mapping(graph, parent, pcols, child, ccols, "DIRECT") if all(inf._fam(inf.colinfo(graph.meta, parent, a).get("type")) == inf._fam(inf.colinfo(graph.meta, child, b).get("type")) for a, b in zip(pcols, ccols)) else None
+    if err and "does not exist" in err: raise ValueError(err)
+    cfg = load_config(base); rid = inf.rel_id(parent, pcols, child, ccols)
+    cfg["rejected"] = [r for r in cfg["rejected"] if r["id"] != rid] + [{"id": rid, "parent": parent, "pcols": pcols, "child": child, "ccols": ccols, "by": _user(),
+                                                                         "at": _dt.datetime.now().isoformat(timespec="seconds"), "reason": reason}]
+    cfg["confirmed"] = [r for r in cfg["confirmed"] if r["id"] != rid]
+    return save_config(base, cfg)
+
+
+def unreject_relationship(base, rid):
+    cfg = load_config(base); n = len(cfg["rejected"])
+    cfg["rejected"] = [r for r in cfg["rejected"] if r["id"] != rid.upper()]
+    if len(cfg["rejected"]) == n: raise ValueError("no such rejected relationship")
+    return save_config(base, cfg)
+
+
+def pair_candidates(graph, cfg, t1, t2):
+    """Every plausible column mapping between two tables, ranked, with the reason one outranks another. Includes rejected / low-evidence ones so they can be reviewed."""
+    t1, t2 = t1.upper(), t2.upper(); m = graph.meta
+    for t in (t1, t2):
+        if t not in m.tables: raise ValueError("table not found: " + t)
+    sub = Meta(); sub.tables = {t1, t2}
+    for t in sub.tables:
+        sub.cols[t] = m.cols.get(t, {}); sub.colinfo[t] = (m.colinfo or {}).get(t, {}); sub.keys[t] = m.keys.get(t, []); sub.pks[t] = m.pks.get(t, set())
+    rules = cfg["naming"]; t0 = time.time()
+    cands, _ = inf.generate_candidates(sub, cfg, rules)
+    conf = {r["id"]: r for r in cfg["confirmed"]}; rej = {r["id"]: r for r in cfg["rejected"]}
+    fkmaps = {(e["a"], e["b"], tuple(e["acols"]), tuple(e["bcols"])) for e in graph.edges if e["type"] == "FK"}
+    out = []
+    for c in cands:
+        rid = inf.rel_id(c["parent"], c["pcols"], c["child"], c["ccols"])
+        sc = inf.score_candidate(dict(c), sub, cfg, rules)
+        if sc is None:
+            tp = inf.pair_types(sub, c["parent"], c["pcols"], c["child"], c["ccols"], cfg["conv_rules"])
+            sc = dict(c, evidence=[], score=0, type="INCOMPATIBLE", datatype_class="INCOMPATIBLE", conv=tp["conv"], ptypes=tp["ptypes"], ctypes=tp["ctypes"], requires_validation=False, conversion_ambiguous=False, norm_parent=[], norm_child=[])
+        card, basis = inf.cardinality(sub, sc["parent"], sc["pcols"], sc["child"], sc["ccols"])
+        e = {"a": sc["child"], "b": sc["parent"], "acols": sc["ccols"], "bcols": sc["pcols"], "type": sc["type"], "info": {"conv": sc["conv"], "conversion_ambiguous": sc["conversion_ambiguous"]}}
+        info = {"rel_id": rid, "parent": sc["parent"], "pcols": sc["pcols"], "child": sc["child"], "ccols": sc["ccols"], "ptypes": sc["ptypes"], "ctypes": sc["ctypes"], "datatype_class": sc["datatype_class"],
+                "conv": sc["conv"], "requires_validation": sc["requires_validation"], "conversion_ambiguous": sc["conversion_ambiguous"], "type": sc["type"], "score": sc["score"], "evidence": sc["evidence"],
+                "cardinality": card, "cardinality_basis": basis, "norm_parent": sc["norm_parent"], "norm_child": sc["norm_child"], "ambiguous_direction": sc["ambiguous"],
+                "join": join_condition(e, c["child"], c["parent"], quote=False), "sql": build_sql([c["parent"], c["child"]], [e]),
+                "status": "CONFIRMED" if rid in conf else "REJECTED" if rid in rej else "FK" if (c["child"], c["parent"], tuple(c["ccols"]), tuple(c["pcols"])) in fkmaps else "CANDIDATE"}
+        if rid in conf:
+            info["conversion_strategy"] = conf[rid]["strategy"]; info["confirmed_by"] = conf[rid]["by"]; info["confirmed_at"] = conf[rid]["at"]
+            info["conv"] = conv_for_strategy(conf[rid]["strategy"], sc["ptypes"], sc["ctypes"])
+            e["info"]["conv"] = info["conv"]; info["join"] = join_condition(e, c["child"], c["parent"], quote=False); info["sql"] = build_sql([c["parent"], c["child"]], [e])
+        v = graph.validation.get(rid)
+        if v: inf.apply_validation(info, v, cfg)
+        else: info["data_validation"] = None
+        info["rank_score"] = info.get("final_score", info["score"])
+        info["classification"] = "CONFIRMED" if rid in conf else ("VALIDATED_INFERRED" if info.get("validated_inferred") else info.get("final_type", info["type"]))
+        info["label"] = "%s.%s = %s.%s" % (c["parent"].split(".", 1)[1], ",".join(c["pcols"]), c["child"].split(".", 1)[1], ",".join(c["ccols"]))
+        out.append(info)
+    prec = {"CONFIRMED": 0, "FK": 1, "CANDIDATE": 2, "REJECTED": 3}
+    out.sort(key=lambda i: (prec[i["status"]], -i["rank_score"], i["rel_id"]))
+    live = [i for i in out if i["status"] != "REJECTED" and i["type"] != "INCOMPATIBLE"]
+    margin = cfg["params"].get("AMBIGUITY_MARGIN", 15)
+    amb = len(live) > 1 and abs(live[0]["rank_score"] - live[1]["rank_score"]) <= margin and live[0]["status"] == "CANDIDATE"
+    return {"candidates": out, "ambiguous": amb, "explanations": inf.explain_ranking([dict(i, evidence=i.get("final_evidence", i["evidence"])) for i in live[:4]]),
+            "generation_ms": round((time.time() - t0) * 1000, 1)}
 
 
 def _view_nodes(graph, ns, edges, root, selected):
@@ -454,7 +733,7 @@ def _view_nodes(graph, ns, edges, root, selected):
     return out, root
 
 
-def neighbours(graph, table, cfg, inferred=False, depth=1, limit=None):
+def neighbours(graph, table, cfg, inferred=False, depth=1, limit=None, confirmed=True):
     """Tables within `depth` relationships of `table`, the cheapest (by the ranking config) first, capped at `limit`."""
     table = table.upper()
     if table not in graph.adj: raise ValueError("table not found in graph: " + table)
@@ -464,7 +743,7 @@ def neighbours(graph, table, cfg, inferred=False, depth=1, limit=None):
         nxt = []
         for u in fr:
             for e in graph.adj.get(u, ()):
-                if not inferred and e["type"] != "FK": continue
+                if not graph.edge_ok(e, inferred, confirmed): continue
                 v = e["b"] if e["a"] == u else e["a"]
                 c = best[u] + graph.cost(e, cfg, inferred)
                 if v not in best or c < best[v] - 1e-9:
@@ -480,23 +759,26 @@ def neighbours(graph, table, cfg, inferred=False, depth=1, limit=None):
             u, e = back[t]; edges[e["id"]] = e; ks.add(u); t = u
     ns = [table] + sorted(ks - {table}, key=lambda t: (best.get(t, 0), t))
     for e in graph.edges:                                       # relationships between the shown tables
-        if e["a"] in ks and e["b"] in ks and (inferred or e["type"] == "FK"): edges[e["id"]] = e
+        if e["a"] in ks and e["b"] in ks and graph.edge_ok(e, inferred, confirmed): edges[e["id"]] = e
     nodes, root = _view_nodes(graph, ns, [_edge_out(e) for e in edges.values()], table, {table})
     return {"nodes": nodes, "root": root, "edges": [_edge_out(e) for e in edges.values()], "total": len(best) - 1, "shown": len(keep), "steps": max([hop[t] for t in ks] + [0]), "status": "OK" if len(best) > 1 else "NO_CONNECTION"}
 
 
 # ---------------------------------------------------------------- cache + search
 def build_sig(cfg):
+    """Settings that change the graph itself. Ranking weights / path parameters are deliberately NOT in it: changing them never rebuilds anything."""
     import json
-    keep = ("MAX_TABLES_PER_INFERRED_COLUMN", "STRONG_INFERENCE_THRESHOLD", "WEAK_INFERENCE_THRESHOLD", "ALLOW_POTENTIAL_TYPES", "REJECT_INCOMPATIBLE_TYPES")
-    return json.dumps([cfg["col_excl"], cfg["tab_excl"], cfg.get("naming"), cfg.get("inf_weights"), {k: cfg["params"].get(k) for k in keep}], sort_keys=True)
+    keep = ("MAX_TABLES_PER_INFERRED_COLUMN", "STRONG_INFERENCE_THRESHOLD", "WEAK_INFERENCE_THRESHOLD", "ALLOW_POTENTIAL_TYPES", "REJECT_INCOMPATIBLE_TYPES", "CONVERTIBLE_MIN_SCORE",
+            "AMBIGUITY_MARGIN", "MAX_CANDIDATES_PER_TABLE_PAIR", "MIN_CONVERSION_SUCCESS_PERCENTAGE", "MINIMUM_DATA_MATCH_PERCENTAGE", "LOW_MATCH_PERCENTAGE")
+    return json.dumps([cfg["col_excl"], cfg["tab_excl"], cfg.get("naming"), cfg.get("inf_weights"), cfg.get("conv_rules"), cfg.get("confirmed"), cfg.get("rejected"),
+                       {k: cfg["params"].get(k) for k in keep}], sort_keys=True, default=str)
 
 
 class GraphCache:
+    """Oracle metadata is read once per schema (or on an explicit Refresh). When rules / confirmations change, the graph is rebuilt from the cached metadata - no Oracle round trip."""
     def __init__(self): self._lock, self._g, self._building = threading.RLock(), {}, {}
 
     def get(self, key, loader, cfg, refresh=False):
-        """Lazy build; a refresh builds aside and swaps atomically, keeping the old graph if it fails."""
         with self._lock:
             g = self._g.get(key)
             if g and not refresh and g.sig == build_sig(cfg): return g, None
@@ -506,7 +788,11 @@ class GraphCache:
                 g = self._g.get(key)
                 if g and not refresh and g.sig == build_sig(cfg): return g, None
             try:
-                ng = SchemaGraph(loader(), cfg); ng.sig = build_sig(cfg)
+                t0 = time.time()
+                if g and not refresh: ng, meta_ms = SchemaGraph(g.meta, cfg), 0
+                else: m = loader(); meta_ms = round((time.time() - t0) * 1000); ng = SchemaGraph(m, cfg)
+                ng.sig = build_sig(cfg); ng.timings.update(metadata_ms=meta_ms, build_ms=round((time.time() - t0) * 1000) - meta_ms)
+                ng.stats["timings_ms"] = dict(ng.timings)
             except Exception as e:
                 if g: return g, "Refresh failed, using previous graph: %s" % e
                 raise
@@ -556,7 +842,7 @@ def register(app, get_conn, base_dir):
         try:
             b = request.get_json(silent=True) or {}
             (g, warn), cfg = graph()
-            r = find(g, [str(t) for t in (b.get("tables") or [])], cfg, bool(b.get("include_inferred")), b.get("max_paths"), b.get("max_depth"), b.get("timeout"))
+            r = find(g, [str(t) for t in (b.get("tables") or [])], cfg, bool(b.get("include_inferred")), b.get("max_paths"), b.get("max_depth"), b.get("timeout"), b.get("include_confirmed"))
             if b.get("include_inferred") and b.get("validate_data"):
                 c = get_conn()
                 try: validate_result(g, r, cfg, c)
@@ -566,11 +852,64 @@ def register(app, get_conn, base_dir):
         except ValueError as e: return err(e)
         except Exception as e: return err(e)
 
+    @app.route("/api/schema/relationships/candidates", methods=["GET"])
+    def api_schema_rel_candidates():
+        try:
+            (g, warn), cfg = graph()
+            r = pair_candidates(g, cfg, request.args.get("a", ""), request.args.get("b", "")); r.update(ok=True, warning=warn); return jsonify(r)
+        except Exception as e: return err(e)
+
+    def _mapping(b):
+        return str(b.get("parent", "")), [str(x) for x in b.get("pcols") or []], str(b.get("child", "")), [str(x) for x in b.get("ccols") or []]
+
+    @app.route("/api/schema/relationships/validate", methods=["POST"])
+    def api_schema_rel_validate():
+        try:
+            b = request.get_json(silent=True) or {}
+            (g, warn), cfg = graph()
+            pa, pcs, ch, ccs = _mapping(b); pa, ch = pa.upper(), ch.upper()
+            cand = next((c for c in pair_candidates(g, cfg, pa, ch)["candidates"] if c["parent"] == pa and c["child"] == ch and c["pcols"] == [x.upper() for x in pcs] and c["ccols"] == [x.upper() for x in ccs]), None)
+            if not cand: raise ValueError("candidate not found")
+            e = {"a": ch, "b": pa, "acols": cand["ccols"], "bcols": cand["pcols"], "type": cand["type"], "info": {"conv": cand["conv"], "rel_id": cand["rel_id"]}}
+            c = get_conn()
+            try: g.validation[cand["rel_id"]] = inf.validate_data(c, e, cfg)
+            finally: c.close()
+            return jsonify({"ok": True, "candidates": pair_candidates(g, cfg, pa, ch)})
+        except Exception as e: return err(e)
+
+    @app.route("/api/schema/relationships/confirm", methods=["POST"])
+    def api_schema_rel_confirm():
+        try:
+            b = request.get_json(silent=True) or {}
+            (g, _w), cfg = graph(); pa, pcs, ch, ccs = _mapping(b)
+            confirm_relationship(base_dir, g, pa, pcs, ch, ccs, b.get("strategy", "DIRECT"), str(b.get("description", ""))[:200], b.get("edit_id"))
+            (g, _w), cfg = graph(); return jsonify({"ok": True, "candidates": pair_candidates(g, cfg, pa, ch), "stats": g.stats})
+        except Exception as e: return err(e)
+
+    @app.route("/api/schema/relationships/confirm/<rid>", methods=["DELETE"])
+    def api_schema_rel_unconfirm(rid):
+        try: unconfirm_relationship(base_dir, rid); return jsonify({"ok": True})
+        except Exception as e: return err(e)
+
+    @app.route("/api/schema/relationships/reject", methods=["POST"])
+    def api_schema_rel_reject():
+        try:
+            b = request.get_json(silent=True) or {}
+            (g, _w), cfg = graph(); pa, pcs, ch, ccs = _mapping(b)
+            reject_relationship(base_dir, g, pa, pcs, ch, ccs, str(b.get("reason", ""))[:200])
+            (g, _w), cfg = graph(); return jsonify({"ok": True, "candidates": pair_candidates(g, cfg, pa, ch), "stats": g.stats})
+        except Exception as e: return err(e)
+
+    @app.route("/api/schema/relationships/reject/<rid>", methods=["DELETE"])
+    def api_schema_rel_unreject(rid):
+        try: unreject_relationship(base_dir, rid); return jsonify({"ok": True})
+        except Exception as e: return err(e)
+
     @app.route("/api/schema/neighbours", methods=["GET"])
     def api_schema_neighbours():
         try:
             (g, warn), cfg = graph()
-            r = neighbours(g, request.args.get("table", ""), cfg, request.args.get("inferred") == "1", request.args.get("depth"), request.args.get("limit"))
+            r = neighbours(g, request.args.get("table", ""), cfg, request.args.get("inferred") == "1", request.args.get("depth"), request.args.get("limit"), request.args.get("confirmed", "1") == "1")
             r.update(ok=True, warning=warn, graph=g.stats); return jsonify(r)
         except Exception as e: return err(e)
 

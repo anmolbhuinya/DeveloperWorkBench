@@ -25,13 +25,22 @@ DEFAULT_EVIDENCE = [
     {"type": "NORMALIZED_NAME_MATCH", "score": 25, "enabled": True, "description": "Normalized name match"},
     {"type": "PARENT_PRIMARY_KEY", "score": 25, "enabled": True, "description": "Parent column is PK"},
     {"type": "PARENT_UNIQUE_KEY", "score": 20, "enabled": True, "description": "Parent column is unique"},
-    {"type": "DATATYPE_COMPATIBLE", "score": 10, "enabled": True, "description": "Compatible datatype (half for potentially compatible)"},
+    {"type": "DATATYPE_EXACT", "score": 10, "enabled": True, "description": "Identical datatype"},
+    {"type": "DATATYPE_COMPATIBLE", "score": 8, "enabled": True, "description": "Same datatype family (length / precision differ)"},
+    {"type": "DATATYPE_CONVERTIBLE", "score": 4, "enabled": True, "description": "Different datatypes that a conversion rule can bridge (the rule's penalty is subtracted too)"},
     {"type": "TABLE_NAME_CONTEXT", "score": 10, "enabled": True, "description": "Table naming evidence"},
-    {"type": "HIGH_DATA_MATCH", "score": 20, "enabled": True, "description": "High referential coverage"},
+    {"type": "HIGH_MATCH_COVERAGE", "score": 20, "enabled": True, "description": "High child-to-parent referential coverage (data validation)"},
+    {"type": "LOW_MATCH_COVERAGE", "score": -60, "enabled": True, "description": "Very low coverage: the mapping is probably wrong (data validation)"},
+    {"type": "HIGH_CONVERSION_SUCCESS", "score": 10, "enabled": True, "description": "Nearly all values convert cleanly"},
+    {"type": "LOW_CONVERSION_SUCCESS", "score": -15, "enabled": True, "description": "Many values cannot be converted"},
+    {"type": "PARENT_UNIQUENESS", "score": 5, "enabled": True, "description": "Parent key values are unique in the data"},
+    {"type": "DUPLICATE_PARENT_MATCHES", "score": -10, "enabled": True, "description": "Parent key values repeat, so a child row can match several parents"},
 ]
-DEFAULT_PARAMS = {"STRONG_INFERENCE_THRESHOLD": 60, "WEAK_INFERENCE_THRESHOLD": 40, "MINIMUM_DATA_MATCH_PERCENTAGE": 80,
-                  "ALLOW_POTENTIAL_TYPES": 1, "REJECT_INCOMPATIBLE_TYPES": 1,
-                  "DATA_SAMPLE_ROWS": 10000, "DATA_QUERY_TIMEOUT_SECONDS": 10, "MAX_CANDIDATES_VALIDATED": 20}
+DEFAULT_PARAMS = {"STRONG_INFERENCE_THRESHOLD": 60, "WEAK_INFERENCE_THRESHOLD": 40, "MINIMUM_DATA_MATCH_PERCENTAGE": 80, "LOW_MATCH_PERCENTAGE": 20,
+                  "MIN_CONVERSION_SUCCESS_PERCENTAGE": 95, "CONVERTIBLE_MIN_SCORE": 30, "AMBIGUITY_MARGIN": 15, "MAX_CANDIDATES_PER_TABLE_PAIR": 5,
+                  "ALLOW_POTENTIAL_TYPES": 1, "REJECT_INCOMPATIBLE_TYPES": 1, "INCLUDE_CONFIRMED_IN_PATHS": 1,
+                  "DATA_SAMPLE_ROWS": 10000, "PARENT_SAMPLE_ROWS": 1000000, "DATA_QUERY_TIMEOUT_SECONDS": 10, "MAX_CANDIDATES_VALIDATED": 20,
+                  "MAX_VALIDATION_SECONDS": 60, "MAX_CONCURRENT_VALIDATIONS": 2, "MIN_SCORE_TO_VALIDATE": 20}
 KEY_SUFFIX = {"ID", "KEY", "CD", "CODE", "NO", "NUM", "NBR", "NUMBER"}
 _PAT = re.compile(r"^[A-Za-z0-9_]{1,64}$")
 _IDENT = re.compile(r"^[A-Za-z][A-Za-z0-9_$#]{0,127}$")
@@ -116,9 +125,23 @@ def is_key(meta, t, cols):
     return best
 
 
-# ------------------------------------------------------------------ stage 3: datatype compatibility
+# ------------------------------------------------------------------ stage 3: datatype compatibility + conversion
+STRATEGIES = {
+    "DIRECT": "Compare the columns as they are (same datatype family).",
+    "SAFE_TO_NUMBER": "Convert the VARCHAR2 side with TO_NUMBER; values that are not numbers become NULL (numeric equivalence: '00123' = 123).",
+    "TO_CHAR": "Convert the NUMBER side with TO_CHAR (exact character comparison: '00123' <> '123').",
+}
+DEFAULT_CONV = [
+    {"id": 1, "source": "NUMBER", "target": "NUMBER", "strategy": "DIRECT", "enabled": True, "penalty": 0, "requires_validation": False, "description": "Same numeric type"},
+    {"id": 2, "source": "VARCHAR2", "target": "VARCHAR2", "strategy": "DIRECT", "enabled": True, "penalty": 0, "requires_validation": False, "description": "Same character type"},
+    {"id": 3, "source": "VARCHAR2", "target": "NUMBER", "strategy": "SAFE_TO_NUMBER", "enabled": True, "penalty": 5, "requires_validation": True, "description": "Character column compared as a number; bad values become NULL"},
+    {"id": 4, "source": "NUMBER", "target": "VARCHAR2", "strategy": "TO_CHAR", "enabled": True, "penalty": 5, "requires_validation": True, "description": "Number compared as text (no leading-zero normalization)"},
+]
+CLS_ORDER = {"EXACT": 0, "COMPATIBLE": 1, "CONVERTIBLE": 2, "INCOMPATIBLE": 3}
+
+
 def _fam(t):
-    t = (t or "").upper()
+    t = (t or "").upper().strip()
     if t in ("NUMBER", "FLOAT", "INTEGER", "NUMERIC", "DECIMAL", "BINARY_FLOAT", "BINARY_DOUBLE", "SMALLINT"): return "NUM"
     if t in ("VARCHAR2", "VARCHAR", "CHAR", "NVARCHAR2", "NCHAR"): return "CHAR"
     if t == "DATE" or t.startswith("TIMESTAMP"): return "TIME"
@@ -126,17 +149,85 @@ def _fam(t):
     return t
 
 
-def type_compat(a, b):
-    """a, b: {'type', 'length', 'precision', 'scale'} -> COMPATIBLE | POTENTIAL | INCOMPATIBLE (no implicit conversions are assumed)."""
+def validate_conv_rules(rules):
+    """Only predefined strategies; the strategy must fit the type pair. -> (clean, errors)"""
+    errs, out, ids, seen = [], [], set(), set()
+    if len(rules or []) > 200: return [], ["too many conversion rules (max 200)"]
+    for n, r in enumerate(rules or [], 1):
+        src, tgt = str(r.get("source", "")).strip().upper(), str(r.get("target", "")).strip().upper(); st = str(r.get("strategy", "")).strip().upper()
+        if not re.match(r"^[A-Z][A-Z0-9_ ()]{0,29}$", src) or not re.match(r"^[A-Z][A-Z0-9_ ()]{0,29}$", tgt): errs.append("conversion rule %d: invalid datatype name" % n); continue
+        if st not in STRATEGIES: errs.append("conversion rule %d: strategy must be one of %s" % (n, ", ".join(STRATEGIES))); continue
+        fs, ft = _fam(src), _fam(tgt)
+        if st == "DIRECT" and fs != ft: errs.append("conversion rule %d: DIRECT needs the same datatype family" % n); continue
+        if st == "SAFE_TO_NUMBER" and (fs, ft) != ("CHAR", "NUM"): errs.append("conversion rule %d: SAFE_TO_NUMBER converts a character type to NUMBER" % n); continue
+        if st == "TO_CHAR" and (fs, ft) != ("NUM", "CHAR"): errs.append("conversion rule %d: TO_CHAR converts NUMBER to a character type" % n); continue
+        try:
+            pen = float(r.get("penalty", 0))
+            if not 0 <= pen <= 1000: raise ValueError
+        except Exception: errs.append("conversion rule %d: penalty must be 0-1000" % n); continue
+        try: rid = int(r.get("id")) if r.get("id") not in (None, "") else None
+        except Exception: rid = None
+        if rid is None or rid in ids: rid = max(ids | {0}) + 1
+        ids.add(rid)
+        en = r.get("enabled", True); en = en if isinstance(en, bool) else str(en).strip().upper() in ("TRUE", "1", "YES", "Y")
+        rv = r.get("requires_validation", False); rv = rv if isinstance(rv, bool) else str(rv).strip().upper() in ("TRUE", "1", "YES", "Y")
+        if en and (src, tgt) in seen: errs.append("conversion rule %d: duplicate enabled rule for %s -> %s" % (n, src, tgt))
+        if en: seen.add((src, tgt))
+        out.append({"id": rid, "source": src, "target": tgt, "strategy": st, "enabled": en, "penalty": pen if pen != int(pen) else int(pen), "requires_validation": rv, "description": str(r.get("description", "") or "")[:200]})
+    return out, sorted(set(errs))
+
+
+def _ident_num(ci):
+    return (ci.get("type"), ci.get("length") if _fam(ci.get("type")) == "CHAR" else None, ci.get("precision") if _fam(ci.get("type")) == "NUM" else None,
+            (ci.get("scale") or 0) if _fam(ci.get("type")) == "NUM" else None)
+
+
+def classify_types(a, b, rules):
+    """a = parent column info, b = child column info. -> {'cls': EXACT|COMPATIBLE|CONVERTIBLE|INCOMPATIBLE, 'conv': None | {strategy, side, rule_id, penalty, requires_validation}, 'ambiguous'}
+    CONVERTIBLE never means 'same meaning': such a candidate is flagged requires_validation and carries the explicit strategy."""
     fa, fb = _fam(a.get("type")), _fam(b.get("type"))
-    if fa != fb or fa == "LOB": return "INCOMPATIBLE"
-    if fa == "NUM":
-        sa, sb = a.get("scale") or 0, b.get("scale") or 0
-        if sa == 0 and sb == 0: return "COMPATIBLE"                 # whole numbers: precision need not be identical
-        return "COMPATIBLE" if sa == sb else "POTENTIAL"
-    if fa == "CHAR": return "COMPATIBLE" if a.get("length") == b.get("length") else "POTENTIAL"
-    if fa == "TIME": return "COMPATIBLE" if (a.get("type") or "").upper() == (b.get("type") or "").upper() else "POTENTIAL"
-    return "COMPATIBLE"
+    if fa == "LOB" or fb == "LOB": return {"cls": "INCOMPATIBLE", "conv": None, "ambiguous": False}
+    if fa == fb:
+        exact = (a.get("type") or "").upper() == (b.get("type") or "").upper() and _ident_num(a) == _ident_num(b)
+        if fa == "NUM" and not exact:                              # whole numbers: precision need not be identical
+            exact = False
+        return {"cls": "EXACT" if exact else "COMPATIBLE", "conv": None, "ambiguous": False}
+    opts = []
+    for r in rules or []:
+        if not r.get("enabled") or r["strategy"] == "DIRECT": continue
+        sf, tf = _fam(r["source"]), _fam(r["target"])
+        if (sf, tf) == (fa, fb): opts.append((r["penalty"], r["id"], r, "parent"))      # the parent column is converted to meet the child's type
+        elif (sf, tf) == (fb, fa): opts.append((r["penalty"], r["id"], r, "child"))
+    if not opts: return {"cls": "INCOMPATIBLE", "conv": None, "ambiguous": False}
+    opts.sort(key=lambda x: (x[0], x[1]))
+    _, _, r, side = opts[0]
+    return {"cls": "CONVERTIBLE", "ambiguous": len({o[2]["strategy"] for o in opts}) > 1,
+            "conv": {"strategy": r["strategy"], "side": side, "rule_id": r["id"], "penalty": r["penalty"], "requires_validation": bool(r["requires_validation"])}}
+
+
+def render_conv(strategy, expr, version=None):
+    """Oracle expression for one converted column. version = (major, minor) of the database, None = assume 12.2+."""
+    if strategy in (None, "DIRECT"): return expr
+    if strategy == "SAFE_TO_NUMBER":
+        if version is None or tuple(version) >= (12, 2): return "TO_NUMBER(TRIM(%s) DEFAULT NULL ON CONVERSION ERROR)" % expr
+        return "CASE WHEN REGEXP_LIKE(TRIM(%s), '^[+-]?[0-9]{1,30}(\\.[0-9]{1,30})?$') THEN TO_NUMBER(TRIM(%s)) END" % (expr, expr)       # before 12.2 there is no ON CONVERSION ERROR
+    if strategy == "TO_CHAR": return "TO_CHAR(%s, 'TM9', 'NLS_NUMERIC_CHARACTERS=''.,''')" % expr
+    raise ValueError("unsupported conversion strategy: %s" % strategy)
+
+
+def safe_to_number_py(s):
+    """Reference semantics of SAFE_TO_NUMBER: trimmed, optional sign, digits with an optional '.' fraction; anything else -> None (never an error). '00123' -> 123."""
+    from decimal import Decimal
+    if s is None: return None
+    t = str(s).strip()
+    return Decimal(t) if re.match(r"^[+-]?[0-9]{1,30}(\.[0-9]{1,30})?$", t) else None
+
+
+def to_char_py(n):
+    """Reference semantics of TO_CHAR(n, 'TM9'): the shortest text form, no padding ('00123' is never produced)."""
+    from decimal import Decimal
+    if n is None: return None
+    d = Decimal(str(n)); return str(int(d)) if d == d.to_integral_value() else format(d.normalize(), "f")
 
 
 def colinfo(meta, t, c):
@@ -144,6 +235,14 @@ def colinfo(meta, t, c):
     if ci: return ci
     dt = (meta.cols.get(t) or {}).get(c, "")
     return {"type": dt, "length": None, "precision": None, "scale": None, "nullable": True}
+
+
+def pair_types(meta, parent, pcols, child, ccols, rules):
+    """Classification of a whole (possibly composite) mapping: the worst column pair decides; every converted pair keeps its strategy."""
+    res = [classify_types(colinfo(meta, parent, a), colinfo(meta, child, b), rules) for a, b in zip(pcols, ccols)]
+    cls = max((r["cls"] for r in res), key=lambda c: CLS_ORDER[c])
+    return {"cls": cls, "conv": [r["conv"] for r in res], "ambiguous": any(r["ambiguous"] for r in res),
+            "ptypes": [colinfo(meta, parent, a).get("type") for a in pcols], "ctypes": [colinfo(meta, child, b).get("type") for b in ccols]}
 
 
 # ------------------------------------------------------------------ stage 4: candidates + scoring
@@ -228,7 +327,7 @@ def classify(score, cfg):
 
 
 def score_candidate(c, meta, cfg, rules):
-    """-> candidate dict with evidence breakdown, score and classification; None when datatypes are rejected."""
+    """-> candidate dict with evidence breakdown, datatype class, conversion, score and classification; None only when the datatypes are INCOMPATIBLE (and that is configured to reject)."""
     ev, p = [], cfg["params"]
     def add(typ, note, factor=1.0):
         w = _w(cfg, typ)
@@ -239,16 +338,28 @@ def score_candidate(c, meta, cfg, rules):
     k = is_key(meta, c["parent"], c["pcols"])
     if k == "P": add("PARENT_PRIMARY_KEY", "%s is the primary key of %s" % (", ".join(c["pcols"]), c["parent"]))
     elif k == "U": add("PARENT_UNIQUE_KEY", "%s is a unique key of %s" % (", ".join(c["pcols"]), c["parent"]))
-    comp = [type_compat(colinfo(meta, c["parent"], a), colinfo(meta, c["child"], b)) for a, b in zip(c["pcols"], c["ccols"])]
-    if "INCOMPATIBLE" in comp and p.get("REJECT_INCOMPATIBLE_TYPES", 1): return None
-    if "POTENTIAL" in comp:
-        if not p.get("ALLOW_POTENTIAL_TYPES", 1): return None
-        add("DATATYPE_COMPATIBLE", "Datatypes potentially compatible (differ in length/scale/type)", 0.5)
-    elif "INCOMPATIBLE" not in comp: add("DATATYPE_COMPATIBLE", "Datatypes compatible")
+    tp = pair_types(meta, c["parent"], c["pcols"], c["child"], c["ccols"], cfg.get("conv_rules", DEFAULT_CONV))
+    cls = tp["cls"]
+    if cls == "INCOMPATIBLE" and p.get("REJECT_INCOMPATIBLE_TYPES", 1): return None
+    if cls == "EXACT": add("DATATYPE_EXACT", "Identical datatype %s" % "/".join(tp["ptypes"]))
+    elif cls == "COMPATIBLE": add("DATATYPE_COMPATIBLE", "Same datatype family (%s vs %s)" % ("/".join(tp["ptypes"]), "/".join(tp["ctypes"])))
+    elif cls == "CONVERTIBLE":
+        cv = [x for x in tp["conv"] if x]
+        add("DATATYPE_CONVERTIBLE", "%s -> %s via %s" % ("/".join(tp["ptypes"]), "/".join(tp["ctypes"]), ", ".join(x["strategy"] for x in cv)))
+        pen = sum(x["penalty"] for x in cv)
+        if pen: ev.append({"type": "CONVERSION_PENALTY", "score": -pen, "note": "Conversion penalty (DatatypeConversionRules)"})
     if table_context(c["parent"], nps, rules): add("TABLE_NAME_CONTEXT", "Parent table name matches the key name")
     total = round(sum(e["score"] for e in ev), 2)
-    c.update(evidence=ev, score=total, type=classify(total, cfg), norm_parent=nps, norm_child=ncs, parent_key=k)
+    typ = classify(total, cfg)
+    if cls == "CONVERTIBLE" and typ == "REJECTED" and total >= p.get("CONVERTIBLE_MIN_SCORE", 30): typ = "WEAK_INFERRED"           # a cross-datatype candidate is kept (needs validation), not thrown away
+    c.update(evidence=ev, score=total, type=typ, norm_parent=nps, norm_child=ncs, parent_key=k, datatype_class=cls, conv=tp["conv"], ptypes=tp["ptypes"], ctypes=tp["ctypes"],
+             requires_validation=any(x and x["requires_validation"] for x in tp["conv"]), conversion_ambiguous=tp["ambiguous"])
     return c
+
+
+def rel_id(parent, pcols, child, ccols):
+    import hashlib
+    return hashlib.sha1(("%s|%s|%s|%s" % (parent, ",".join(pcols), child, ",".join(ccols))).upper().encode()).hexdigest()[:12].upper()
 
 
 def cardinality(meta, parent, pcols, child, ccols, declared=False):
@@ -271,63 +382,173 @@ def bridge_tables(meta, fk_edges):
     return res
 
 
-# ------------------------------------------------------------------ stage 5: optional data validation (bounded, read-only)
-def _q(s):
-    if not _IDENT.match(s or ""): raise ValueError("invalid identifier")
-    return '"%s"' % s.upper()
+# ------------------------------------------------------------------ stage 5: optional data validation (bounded, read-only) + evidence from data
+import threading, time as _time, datetime as _dt
+_VAL_SEM = {"sem": None}
 
 
-def _qt(t): o, n = t.split(".", 1); return "%s.%s" % (_q(o), _q(n))
+def _sem(cfg):
+    if _VAL_SEM["sem"] is None: _VAL_SEM["sem"] = threading.BoundedSemaphore(max(1, int(cfg["params"].get("MAX_CONCURRENT_VALIDATIONS", 2))))
+    return _VAL_SEM["sem"]
+
+
+def oracle_version(conn):
+    try:
+        v = [int(x) for x in str(getattr(conn, "version", "")).split(".")[:2]]
+        return tuple(v) if len(v) == 2 else None
+    except Exception: return None
+
+
+def make_profile(cfg, child_rows, matching, distinct_child, distinct_matching, max_children, parent_rows, parent_distinct, dup_keys, conv_checked, conv_failed, n, np_):
+    """Turn raw counts into the statistics shown to the user (counts only - no row values ever leave the database)."""
+    p = cfg["params"]
+    pct = round(100.0 * matching / child_rows, 2) if child_rows else None
+    cs = round(100.0 * (conv_checked - conv_failed) / conv_checked, 2) if conv_checked else None
+    pu = parent_rows == parent_distinct
+    obs = "UNKNOWN" if not child_rows else ("ONE_TO_ONE" if pu and max_children <= 1 else "ONE_TO_MANY" if pu else "MANY_TO_MANY" if max_children > 1 else "MANY_TO_ONE")
+    return {"status": "VALIDATED", "child_rows": child_rows, "matching_rows": int(matching), "unmatched_rows": child_rows - int(matching), "match_pct": pct,
+            "distinct_child_values": distinct_child, "distinct_matching": distinct_matching, "parent_rows": parent_rows, "parent_distinct": parent_distinct, "parent_unique": pu,
+            "duplicate_parent_keys": dup_keys, "max_children_per_parent": max_children, "conversion_checked": conv_checked, "conversion_failed": conv_failed,
+            "conversion_success_pct": cs, "conversion_failure_pct": None if cs is None else round(100 - cs, 2),
+            "sampled": bool(child_rows >= n), "parent_sampled": bool(parent_rows >= np_), "sample_limit": n, "sampling_method": "FIRST_N_ROWS", "observed_cardinality": obs,
+            "high_match": bool(pct is not None and pct >= p.get("MINIMUM_DATA_MATCH_PERCENTAGE", 80)), "validated_at": _dt.datetime.now().isoformat(timespec="seconds")}
+
+
+def profile_reference(parent_vals, child_vals, conv, cfg, n=10 ** 9, np_=10 ** 9):
+    """Pure-Python reference of the validation statistics for ONE column pair - the specification the SQL must agree with (used by the tests, no database needed).
+    conv = None | {'strategy': 'SAFE_TO_NUMBER'|'TO_CHAR', 'side': 'parent'|'child'}"""
+    def cv(v, side):
+        if conv and conv["side"] == side: return safe_to_number_py(v) if conv["strategy"] == "SAFE_TO_NUMBER" else to_char_py(v)
+        return v
+    cs = [v for v in child_vals if v is not None][:n]
+    ps = list(parent_vals)[:np_]
+    pk = [cv(v, "parent") for v in ps]
+    keys = [k for k in pk if k is not None]
+    kset = set(keys)
+    ck = [cv(v, "child") for v in cs]
+    matched = [(raw, k) for raw, k in zip(cs, ck) if k is not None and k in kset]
+    conv_raw = ps if conv and conv["side"] == "parent" else cs if conv else []
+    conv_res = pk if conv and conv["side"] == "parent" else ck if conv else []
+    checked = sum(1 for v in conv_raw if v is not None); failed = sum(1 for v, r in zip(conv_raw, conv_res) if v is not None and r is None)
+    from collections import Counter
+    cnt = Counter(cs)
+    return make_profile(cfg, len(cs), len(matched), len(set(cs)), len({r for r, _ in matched}), max(cnt.values()) if cnt else 0, len(keys), len(kset),
+                        sum(1 for k, c in Counter(keys).items() if c > 1), checked, failed, n, np_)
+
+
+_IDENT_OK = re.compile(r"^[A-Za-z][A-Za-z0-9_$#]{0,127}$")
+
+
+def _q(n):
+    """Quote a metadata-derived identifier; anything that is not a plain Oracle name is refused (no injection)."""
+    n = (n or "").strip()
+    if not _IDENT_OK.match(n): raise ValueError("invalid identifier: %r" % n[:40])
+    return '"%s"' % n.upper()
+
+
+def _qt(t):
+    o, n = t.split(".", 1)
+    return "%s.%s" % (_q(o), _q(n))
 
 
 def validate_data(conn, edge, cfg):
-    """Bounded SELECT-only profile of one inferred relationship (child = edge['a'], parent = edge['b']); identifiers come from metadata only."""
-    p = cfg["params"]; n = max(100, min(int(p.get("DATA_SAMPLE_ROWS", 10000)), 1000000))
+    """Bounded SELECT-only profile of one inferred relationship (child = edge['a'], parent = edge['b']); identifiers come from metadata only,
+    conversion SQL only from the predefined strategies. A timeout / error leaves the candidate unvalidated (never 'disproven')."""
+    p = cfg["params"]; n = max(100, min(int(p.get("DATA_SAMPLE_ROWS", 10000)), 1000000)); np_ = max(100, min(int(p.get("PARENT_SAMPLE_ROWS", 1000000)), 10000000))
     child, parent, cc, pc = edge["a"], edge["b"], edge["acols"], edge["bcols"]
+    convs = (edge.get("info") or {}).get("conv") or [None] * len(cc)
     res = {"status": "ERROR", "sample_limit": n}
-    cur = conn.cursor()
+    sem = _sem(cfg)
+    if not sem.acquire(timeout=1): return {"status": "BUSY", "note": "too many validations running at once", "sample_limit": n}
+    cur = None
     try:
+        cur = conn.cursor()
+        ver = oracle_version(conn); res["oracle_version"] = ".".join(map(str, ver)) if ver else None
         try: conn.call_timeout = int(max(1, p.get("DATA_QUERY_TIMEOUT_SECONDS", 10)) * 1000)
         except Exception: pass
-        cols = ", ".join(_q(c) for c in cc); nn = " AND ".join("%s IS NOT NULL" % _q(c) for c in cc)
-        sample = "SELECT %s FROM %s WHERE %s AND ROWNUM <= :n" % (cols, _qt(child), nn)
-        cond = " AND ".join("p.%s = c.%s" % (_q(a), _q(b)) for a, b in zip(pc, cc))
-        ex = "EXISTS (SELECT 1 FROM %s p WHERE %s)" % (_qt(parent), cond)
-        dist = ", COUNT(DISTINCT CASE WHEN %s THEN c.%s END)" % (ex, _q(cc[0])) if len(cc) == 1 else ", NULL"
-        cur.execute("SELECT COUNT(*), NVL(SUM(CASE WHEN %s THEN 1 ELSE 0 END), 0)%s FROM (%s) c" % (ex, dist, sample), {"n": n})
-        total, match, dmatch = cur.fetchone()
-        cur.execute("SELECT NVL(MAX(k), 0) FROM (SELECT COUNT(*) k FROM (%s) GROUP BY %s)" % (sample, cols), {"n": n})
+        try: cur.execute("ALTER SESSION SET NLS_NUMERIC_CHARACTERS = '.,'")          # session only: never rely on the user's NLS settings
+        except Exception: pass
+        def ex(i, side, alias_col):
+            c = convs[i] if i < len(convs) else None
+            return render_conv(c["strategy"], alias_col, ver) if c and c["side"] == side else alias_col
+        k = range(len(cc))
+        pin = "SELECT %s FROM %s WHERE ROWNUM <= :np" % (", ".join("%s AS K%d" % (ex(i, "parent", _q(pc[i])), i) for i in k), _qt(parent))
+        cs = "SELECT %s FROM %s WHERE %s AND ROWNUM <= :n" % (", ".join("%s AS C%d" % (_q(cc[i]), i) for i in k), _qt(child), " AND ".join("%s IS NOT NULL" % _q(c) for c in cc))
+        cond = " AND ".join("P.K%d = %s" % (i, ex(i, "child", "c.C%d" % i)) for i in k)
+        cur.execute("SELECT COUNT(*), NVL(SUM(m), 0), COUNT(DISTINCT C0), COUNT(DISTINCT CASE WHEN m = 1 THEN C0 END) FROM "
+                    "(SELECT c.*, CASE WHEN EXISTS (SELECT 1 FROM (%s) P WHERE %s) THEN 1 ELSE 0 END AS m FROM (%s) c)" % (pin, cond, cs), {"n": n, "np": np_})
+        total, match, dchild, dmatch = cur.fetchone()
+        cur.execute("SELECT NVL(MAX(k), 0) FROM (SELECT COUNT(*) k FROM (%s) GROUP BY %s)" % (cs, ", ".join("C%d" % i for i in k)), {"n": n})
         maxc = cur.fetchone()[0]
-        pcols = ", ".join(_q(c) for c in pc)
-        psample = "SELECT %s FROM %s WHERE ROWNUM <= :n" % (pcols, _qt(parent))
-        cur.execute("SELECT COUNT(*) FROM (%s)" % psample, {"n": n}); prows = cur.fetchone()[0]
-        cur.execute("SELECT COUNT(*) FROM (SELECT DISTINCT %s FROM (%s))" % (pcols, psample), {"n": n}); pdist = cur.fetchone()[0]
-        pct = round(100.0 * match / total, 2) if total else None
-        pu = prows == pdist
-        obs = "UNKNOWN" if not total else ("ONE_TO_ONE" if pu and maxc <= 1 else "ONE_TO_MANY" if pu else "MANY_TO_MANY" if maxc > 1 else "MANY_TO_ONE")
-        res.update(status="VALIDATED", child_rows=total, matching_rows=int(match), unmatched_rows=total - int(match), match_pct=pct,
-                   distinct_matching=dmatch, parent_rows=prows, parent_distinct=pdist, parent_unique=pu, max_children_per_parent=maxc,
-                   sampled=bool(total >= n or prows >= n), observed_cardinality=obs,
-                   high_match=bool(pct is not None and pct >= p.get("MINIMUM_DATA_MATCH_PERCENTAGE", 80)))
+        nn = " AND ".join("K%d IS NOT NULL" % i for i in k); kc = ", ".join("K%d" % i for i in k)
+        cur.execute("SELECT COUNT(*) FROM (SELECT %s FROM (%s) WHERE %s)" % (kc, pin, nn), {"np": np_}); prows = cur.fetchone()[0]
+        cur.execute("SELECT COUNT(*) FROM (SELECT DISTINCT %s FROM (%s) WHERE %s)" % (kc, pin, nn), {"np": np_}); pdist = cur.fetchone()[0]
+        cur.execute("SELECT COUNT(*) FROM (SELECT %s FROM (%s) WHERE %s GROUP BY %s HAVING COUNT(*) > 1)" % (kc, pin, nn, kc), {"np": np_}); dup = cur.fetchone()[0]
+        checked = failed = 0
+        for i in k:                                                          # how many values of a converted column could not be converted
+            c = convs[i] if i < len(convs) else None
+            if not c: continue
+            if c["side"] == "parent":
+                cur.execute("SELECT COUNT(%s), COUNT(%s) FROM %s WHERE ROWNUM <= :np" % (_q(pc[i]), ex(i, "parent", _q(pc[i])), _qt(parent)), {"np": np_})
+            else:
+                cur.execute("SELECT COUNT(C%d), COUNT(%s) FROM (%s) c" % (i, ex(i, "child", "c.C%d" % i), cs), {"n": n})
+            a, b = cur.fetchone(); checked += a; failed += a - b
+        res = make_profile(cfg, total, match, dchild, dmatch, maxc, prows, pdist, dup, checked, failed, n, np_)
+        res["oracle_version"] = ".".join(map(str, ver)) if ver else None
     except Exception as e:
         msg = str(e)
-        res.update(status="TIMEOUT" if "DPY-4024" in msg or "timeout" in msg.lower() else "ERROR", error=msg[:200])
+        res.update(status="TIMEOUT" if ("DPY-4024" in msg or "ORA-01013" in msg or "timeout" in msg.lower()) else "ERROR", error=msg[:200])
     finally:
-        try: cur.close()
+        sem.release()
+        try:
+            if cur: cur.close()
         except Exception: pass
     return res
 
 
+def _ev(cfg, typ, note):
+    w = _w(cfg, typ)
+    return None if w is None else {"type": typ, "score": w, "note": note}
+
+
+def data_evidence(val, cfg, conv_used):
+    """Evidence contributed by a data profile. Coverage evidence is either high or low (never both); a sampled profile says so."""
+    if not val or val.get("status") != "VALIDATED": return []
+    p, out = cfg["params"], []
+    pct, samp = val.get("match_pct"), " (sampled)" if val.get("sampled") else ""
+    if pct is not None:
+        if pct >= p.get("MINIMUM_DATA_MATCH_PERCENTAGE", 80): out.append(_ev(cfg, "HIGH_MATCH_COVERAGE", "%s%% of %d child rows have a parent%s" % (pct, val["child_rows"], samp)))
+        elif pct < p.get("LOW_MATCH_PERCENTAGE", 20): out.append(_ev(cfg, "LOW_MATCH_COVERAGE", "only %s%% of %d child rows have a parent%s" % (pct, val["child_rows"], samp)))
+    cs = val.get("conversion_success_pct")
+    if conv_used and cs is not None:
+        if cs >= p.get("MIN_CONVERSION_SUCCESS_PERCENTAGE", 95): out.append(_ev(cfg, "HIGH_CONVERSION_SUCCESS", "%s%% of converted values are valid" % cs))
+        elif cs < 50: out.append(_ev(cfg, "LOW_CONVERSION_SUCCESS", "only %s%% of converted values are valid" % cs))
+    if val.get("parent_unique") and val.get("matching_rows"): out.append(_ev(cfg, "PARENT_UNIQUENESS", "parent key values are unique"))
+    if val.get("duplicate_parent_keys"): out.append(_ev(cfg, "DUPLICATE_PARENT_MATCHES", "%d parent key value(s) occur more than once" % val["duplicate_parent_keys"]))
+    return [e for e in out if e]
+
+
 def apply_validation(info, val, cfg):
-    """Fold a data profile into the edge info: HIGH_DATA_MATCH evidence, final score / type, observed cardinality."""
+    """Fold a data profile into the edge info: data evidence, final score / type, observed cardinality. Classification and validation status stay separate fields."""
     info["data_validation"] = val
     if val.get("status") != "VALIDATED": return info
-    ev = list(info.get("evidence", [])); score = info.get("score", 0)
-    if val.get("high_match"):
-        w = _w(cfg, "HIGH_DATA_MATCH")
-        if w is not None:
-            ev.append({"type": "HIGH_DATA_MATCH", "score": w, "note": "%s%% of %d child rows have a parent%s" % (val["match_pct"], val["child_rows"], " (sampled)" if val["sampled"] else "")})
-            score += w
-    info["final_evidence"] = ev; info["final_score"] = round(score, 2); info["final_type"] = classify(score, cfg)
+    conv_used = any(c for c in (info.get("conv") or []))
+    de = data_evidence(val, cfg, conv_used)
+    score = round(info.get("score", 0) + sum(e["score"] for e in de), 2)
+    info["final_evidence"] = list(info.get("evidence", [])) + de; info["final_score"] = score; info["final_type"] = classify(score, cfg)
+    info["validated_inferred"] = bool(val.get("high_match") and info["final_type"] in ("STRONG_INFERRED", "WEAK_INFERRED"))
     info["observed_cardinality"] = val.get("observed_cardinality")
     return info
+
+
+def explain_ranking(ranked):
+    """ranked: candidate dicts best-first, each with 'label', 'rank_score' and 'evidence' -> one sentence per runner-up saying why it ranks lower."""
+    out = []
+    if len(ranked) < 2: return out
+    top = ranked[0]; tt = {e["type"]: e["score"] for e in top["evidence"]}
+    for o in ranked[1:]:
+        ot = {e["type"]: e["score"] for e in o["evidence"]}
+        diffs = sorted(((tt.get(k, 0) - ot.get(k, 0), k) for k in set(tt) | set(ot) if tt.get(k, 0) != ot.get(k, 0)), key=lambda x: -abs(x[0]))[:3]
+        why = "; ".join("%s %+g" % (k, d) for d, k in diffs) or "equal evidence"
+        out.append("%s ranks above %s by %g points (%s)" % (top["label"], o["label"], round(top["rank_score"] - o["rank_score"], 2), why))
+    return out
