@@ -155,12 +155,12 @@ function graphRows(g, mode) {
   return { cols, rows }
 }
 
-function RelView({ g, mode, afterZoom, markSelected, alwaysLabels, onFindNeighbours, extraButtons, onPick, loadCols, onSearchMiss, searchTables, picked, onToggle, keyOf, onHide, relFrom, relState, onRelState }) {   // row / table views keep the enlargement step when another row or table is picked
+function RelView({ g, mode, onEdgeClick, afterZoom, markSelected, alwaysLabels, onFindNeighbours, extraButtons, onPick, loadCols, onSearchMiss, searchTables, picked, onToggle, keyOf, onHide, relFrom, relState, onRelState }) {   // row / table views keep the enlargement step when another row or table is picked
   const ref = useRef(null), hndRef = useRef(null), pickRef = useRef(picked), keyRef = useRef(keyOf), hideRef = useRef(onHide), relStateRef = useRef(relState), relCbRef = useRef(onRelState)
   pickRef.current = picked; keyRef.current = keyOf; hideRef.current = onHide; relStateRef.current = relState; relCbRef.current = onRelState
   useEffect(() => {
     if (!ref.current || !g) return
-    const hnd = renderRelations(ref.current, g, { mode, afterZoom, markSelected, alwaysLabels, onFindNeighbours, extraButtons, onPick, loadCols, onSearchMiss, searchTables, relFrom, relState: relStateRef.current, onRelState: st => relCbRef.current && relCbRef.current(st), keepEmph: mode !== 'schema', picked: pickRef.current, onToggle, onHide: n => hideRef.current && hideRef.current(n), keyOf: n => (keyRef.current ? keyRef.current(n) : `${n.schema}.${n.table}`) })
+    const hnd = renderRelations(ref.current, g, { mode, onEdgeClick, afterZoom, markSelected, alwaysLabels, onFindNeighbours, extraButtons, onPick, loadCols, onSearchMiss, searchTables, relFrom, relState: relStateRef.current, onRelState: st => relCbRef.current && relCbRef.current(st), keepEmph: mode !== 'schema', picked: pickRef.current, onToggle, onHide: n => hideRef.current && hideRef.current(n), keyOf: n => (keyRef.current ? keyRef.current(n) : `${n.schema}.${n.table}`) })
     hndRef.current = hnd
     return () => { hnd.destroy(); hndRef.current = null }
   }, [g])
