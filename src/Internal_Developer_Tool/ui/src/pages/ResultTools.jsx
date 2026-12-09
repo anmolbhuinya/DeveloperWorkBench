@@ -429,7 +429,10 @@ export function TableRelationsModal({ url, schema, table, onClose, exportUrl, ex
 }
 
 // the whole schema: tables are sized by how many relations they have; selecting one enlarges it and its neighbours to show their columns
-export function SchemaRelationsModal({ schema, onClose, schemaUrl, colsUrl, exportUrl, extra = '' }) {
+export function SchemaRelationsModal({ schema, onClose, schemaUrl, colsUrl, exportUrl, extra: extra0 = '' }) {
+  const appName = (/\/(?:local|remote)-app\/([^/]+)\//.exec(schemaUrl) || [])[1] || ''
+  const extra = [extra0, 'app=' + encodeURIComponent(appName)].filter(Boolean).join('&')          // ranking workbook is App + DB schema specific
+  const cfgQs = `schema=${encodeURIComponent(schema)}&${extra}`
   const [finder, setFinder] = useState(false), [startTable, setStartTable] = useState(''), [rankCfg, setRankCfg] = useState(false)
   const [iso, setIso] = useState(false)
   const [refby, setRefby] = useState(false)
@@ -443,14 +446,14 @@ export function SchemaRelationsModal({ schema, onClose, schemaUrl, colsUrl, expo
     const tables = ids.map(id => { const n = g.nodes.find(x => x.id === id); return n && { schema: n.schema, table: n.table } }).filter(Boolean)
     const out = {}
     for (let i = 0; i < tables.length; i += 100) {
-      const d = await fetch(colsUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tables: tables.slice(i, i + 100), ...(extra ? { vm_ip: new URLSearchParams(extra).get('vm_ip') } : {}) }) }).then(r => r.json())
+      const d = await fetch(colsUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tables: tables.slice(i, i + 100), ...(extra0 ? { vm_ip: new URLSearchParams(extra0).get('vm_ip') } : {}) }) }).then(r => r.json())
       if (d.ok) Object.assign(out, d.cols)
     }
     return out
   }
   const loadColsIds = async ids => {                          // the finder's boxes are not in `g`: ids are 'SCHEMA.TABLE'
     const tables = ids.map(id => ({ schema: id.split('.')[0], table: id.split('.').slice(1).join('.') }))
-    const d = await fetch(colsUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tables, ...(extra ? { vm_ip: new URLSearchParams(extra).get('vm_ip') } : {}) }) }).then(r => r.json())
+    const d = await fetch(colsUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tables, ...(extra0 ? { vm_ip: new URLSearchParams(extra0).get('vm_ip') } : {}) }) }).then(r => r.json())
     return d.ok ? d.cols : {}
   }
   const rankBtn = <button className="btn btn-sm" onClick={() => setRankCfg(true)} title="View or edit relationship ranking configuration">⚙ Ranking config</button>
@@ -460,7 +463,7 @@ export function SchemaRelationsModal({ schema, onClose, schemaUrl, colsUrl, expo
       {finder ? <SchemaFinder schema={schema} extra={extra} RelView={RelView} loadCols={loadColsIds} startTable={startTable} /> : <Body loading={loading} err={err} g={g} noteRight={rankBtn} note={g && `${g.nodes.length} table(s)${iso ? '' : ' with foreign keys'}${g.total ? ' of ' + g.total : ''}, ${g.edges.length} relation(s)${g.truncated ? ` - showing the ${g.nodes.length - (g.focus ? 0 : 0)} most connected of ${g.connected} tables that have relations; type a table name in the find box and click Search to bring any other table in` : ''}`}>
         <RelView g={g} mode="schema" onFindNeighbours={name => { setStartTable(schema.toUpperCase() + '.' + name); setFinder(true) }} extraButtons={[{ label: '🔗 Find Neighbour/Relationship', title: 'Find how several tables are related', onClick: () => { setStartTable(''); setFinder(true) } }]} onHide={n => hv.hide(n.table)} relFrom={relFrom} loadCols={loadCols} onSearchMiss={(q, from) => { setRelFrom(from || ''); setFocus(q) }} searchTables={q => fetch(`${schemaUrl.replace('schema-relations', 'search-tables')}?schema=${encodeURIComponent(schema)}&q=${encodeURIComponent(q)}${extra}`).then(r => r.json()).then(d => d.ok ? d.tables : [])} />
       </Body> }
-      {rankCfg && <RankingConfig onClose={() => setRankCfg(false)} />}
+      {rankCfg && <RankingConfig qs={cfgQs} onClose={() => setRankCfg(false)} />}
     </Shell>
   )
 }

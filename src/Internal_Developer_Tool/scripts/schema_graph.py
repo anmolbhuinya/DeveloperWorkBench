@@ -42,7 +42,34 @@ def qident(s): return '"%s"' % ident(s)
 _cfg_lock = threading.RLock()
 
 
-def cfg_path(base): return Path(base) / CONFIG_NAME
+def cfg_path(base):
+    """base is either a directory (the shared default file) or the .xlsx path of one App + DB-schema specific file."""
+    b = Path(base)
+    return b if b.suffix.lower() == ".xlsx" else b / CONFIG_NAME
+
+
+_LEGACY_DIR = None          # folder of the old shared relationship_ranking_config.xlsx (set by register); used only to seed a new per-schema file
+
+
+def scoped_path(apps_root, app, schema):
+    """<apps_root>/<App>/DataBase/Oracle/<SCHEMA>/relationship_ranking_config.xlsx - one workbook per application and DB schema."""
+    a = re.sub(r"[^A-Za-z0-9_-]", "_", str(app or "").strip())[:60] or "shared"
+    root = Path(apps_root)
+    try:
+        for d in root.iterdir():                                                    # the application folder keeps its own capitalisation (Payor)
+            if d.is_dir() and d.name.lower() == a.lower(): a = d.name; break
+    except OSError: pass
+    return root / a / "DataBase" / "Oracle" / (ident(schema) if schema else "ALL") / CONFIG_NAME
+
+
+def _migrate_old(old_dir, app, schema, new):
+    """Move a file written by the previous version (scripts/relationship_ranking_config/relationship_ranking_config_<app>_<SCHEMA>.xlsx) to its new home."""
+    if new.exists() or not old_dir: return
+    a = re.sub(r"[^A-Za-z0-9_-]", "_", str(app or "").strip())[:60] or "shared"
+    d = Path(old_dir) / "relationship_ranking_config"
+    for f in (d.glob("relationship_ranking_config_*_%s.xlsx" % (ident(schema) if schema else "ALL")) if d.is_dir() else []):
+        if f.name.lower() == ("relationship_ranking_config_%s_%s.xlsx" % (a, ident(schema) if schema else "ALL")).lower():
+            new.parent.mkdir(parents=True, exist_ok=True); shutil.move(str(f), str(new)); return
 
 
 def _write_cfg(path, cfg, version, who="DWB"):
@@ -191,7 +218,14 @@ def load_config(base):
     p = cfg_path(base)
     with _cfg_lock:
         if not p.exists():
-            _write_cfg(p, _copy_defaults(), 1)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            d, legacy = _copy_defaults(), Path(_LEGACY_DIR or ".") / CONFIG_NAME
+            if _LEGACY_DIR and p.parent.parent.name == "Oracle" and legacy.exists():          # first use of an App/schema file: start from the previous shared tuning
+                try:
+                    d = _read_cfg(legacy); sch = p.parent.name.upper()
+                    for k in ("confirmed", "rejected"): d[k] = [r for r in d[k] if r["parent"].split(".")[0] == sch and r["child"].split(".")[0] == sch]
+                except Exception: d = _copy_defaults()
+            _write_cfg(p, d, 1)
         try:
             return _read_cfg(p)
         except Exception:
@@ -203,6 +237,8 @@ def save_config(base, cfg, who="DWB"):
     """Validate, back up the current file, bump the version, write atomically."""
     p = cfg_path(base)
     clean = {"weights": {}, "params": {}, "col_excl": [], "tab_excl": []}
+    cur0 = load_config(base) if p.exists() else _copy_defaults()                             # a tab saves only its own section: the others keep their current values
+    cfg = dict({k: cur0[k] for k in ("weights", "params", "col_excl", "tab_excl")}, **cfg)
     for k, v in (cfg.get("weights") or {}).items(): clean["weights"][str(k).strip().upper()] = _num(v, k)
     for k, v in (cfg.get("params") or {}).items(): clean["params"][str(k).strip().upper()] = _num(v, k)
     for k in DEFAULTS["weights"]: clean["weights"].setdefault(k, DEFAULTS["weights"][k])
@@ -418,23 +454,40 @@ class SchemaGraph:
         return t == "FK" or (t == "CONFIRMED" and confirmed) or (t in INFERRED_TYPES and inferred)
 
     def k_paths(self, src, dst, cfg, inferred, k, depth, deadline, confirmed=True):
-        """K cheapest simple paths (uniform-cost enumeration over positive costs). -> (paths, status)"""
-        heap, out, n = [(0.0, 0, [src], [])], [], 1
+        """K cheapest simple paths. A* over partial paths with the exact remaining cost (reverse Dijkstra) as the heuristic, and each table expanded
+        at most 2k times, so the search stays near the best paths even in a graph with 100k+ inferred edges. -> (paths, status)"""
+        cc = {}
+        def cost(e):
+            c = cc.get(e["id"])
+            if c is None: c = cc[e["id"]] = self.cost(e, cfg, inferred)
+            return c
+        h, q = {dst: 0.0}, [(0.0, dst)]
+        while q:
+            d, u = heapq.heappop(q)
+            if d > h.get(u, 1e18): continue
+            for e in self.adj.get(u, ()):
+                if not self.edge_ok(e, inferred, confirmed): continue
+                v = e["b"] if e["a"] == u else e["a"]; nd = d + cost(e)
+                if nd < h.get(v, 1e18): h[v] = nd; heapq.heappush(q, (nd, v))
+            if time.time() > deadline: return [], "TIMEOUT"
+        if src not in h: return [], "OK"
+        heap, out, n, pops, cap = [(h[src], 0, 0.0, [src], [])], [], 1, {}, max(2 * k, 4)
         while heap:
             if time.time() > deadline: return out, "TIMEOUT"
-            c, _, nodes, es = heapq.heappop(heap)
+            _f, _, c, nodes, es = heapq.heappop(heap)
             u = nodes[-1]
             if u == dst:
                 out.append((nodes, es))
                 if len(out) >= k: return out, ("OK" if not heap else "LIMIT_REACHED")
                 continue
-            if len(es) >= depth: continue
+            pops[u] = pops.get(u, 0) + 1
+            if pops[u] > cap or len(es) >= depth: continue
             for e in self.adj.get(u, ()):
                 if not self.edge_ok(e, inferred, confirmed): continue
                 v = e["b"] if e["a"] == u else e["a"]
-                if v in nodes: continue
-                n += 1
-                heapq.heappush(heap, (c + self.cost(e, cfg, inferred), n, nodes + [v], es + [e]))
+                if v in nodes or v not in h: continue
+                n += 1; nc = c + cost(e)
+                heapq.heappush(heap, (nc + h[v], n, nc, nodes + [v], es + [e]))
         return out, "OK"
 
     def score(self, es, cfg):
@@ -818,16 +871,26 @@ CACHE = GraphCache()
 
 
 # ---------------------------------------------------------------- flask routes
-def register(app, get_conn, base_dir):
-    """get_conn() -> a new DB connection (local or remote, chosen from the request); base_dir holds the xlsx."""
+def register(app, get_conn, base_dir, apps_root=None):
+    """get_conn() -> a new DB connection (local or remote, chosen from the request); the xlsx is per App and DB schema under base_dir."""
+    global _LEGACY_DIR
+    _LEGACY_DIR = str(base_dir)
     from flask import request, jsonify, send_file
     import io
 
+    def bp():
+        j = request.get_json(silent=True) or {}
+        a, sc = request.args.get("app") or j.get("app"), request.args.get("schema") or j.get("schema")
+        p = scoped_path(apps_root or base_dir, a, sc)
+        try: _migrate_old(base_dir, a, sc, p)
+        except Exception: pass
+        return p
+
     def key():
-        return "%s|%s|%s" % (request.args.get("vm_ip", ""), request.args.get("conn", ""), ident(request.args.get("schema") or (request.get_json(silent=True) or {}).get("schema", "")))
+        return "%s|%s|%s|%s" % (request.args.get("app", ""), request.args.get("vm_ip", ""), request.args.get("conn", ""), ident(request.args.get("schema") or (request.get_json(silent=True) or {}).get("schema", "")))
 
     def graph(refresh=False):
-        cfg = load_config(base_dir)
+        cfg = load_config(bp())
         schema = request.args.get("schema") or (request.get_json(silent=True) or {}).get("schema", "")
         def loader():
             c = get_conn()
@@ -882,13 +945,13 @@ def register(app, get_conn, base_dir):
         try:
             b = request.get_json(silent=True) or {}
             (g, _w), cfg = graph(); pa, pcs, ch, ccs = _mapping(b)
-            confirm_relationship(base_dir, g, pa, pcs, ch, ccs, b.get("strategy", "DIRECT"), str(b.get("description", ""))[:200], b.get("edit_id"))
+            confirm_relationship(bp(), g, pa, pcs, ch, ccs, b.get("strategy", "DIRECT"), str(b.get("description", ""))[:200], b.get("edit_id"))
             (g, _w), cfg = graph(); return jsonify({"ok": True, "candidates": pair_candidates(g, cfg, pa, ch), "stats": g.stats})
         except Exception as e: return err(e)
 
     @app.route("/api/schema/relationships/confirm/<rid>", methods=["DELETE"])
     def api_schema_rel_unconfirm(rid):
-        try: unconfirm_relationship(base_dir, rid); return jsonify({"ok": True})
+        try: unconfirm_relationship(bp(), rid); return jsonify({"ok": True})
         except Exception as e: return err(e)
 
     @app.route("/api/schema/relationships/reject", methods=["POST"])
@@ -896,13 +959,13 @@ def register(app, get_conn, base_dir):
         try:
             b = request.get_json(silent=True) or {}
             (g, _w), cfg = graph(); pa, pcs, ch, ccs = _mapping(b)
-            reject_relationship(base_dir, g, pa, pcs, ch, ccs, str(b.get("reason", ""))[:200])
+            reject_relationship(bp(), g, pa, pcs, ch, ccs, str(b.get("reason", ""))[:200])
             (g, _w), cfg = graph(); return jsonify({"ok": True, "candidates": pair_candidates(g, cfg, pa, ch), "stats": g.stats})
         except Exception as e: return err(e)
 
     @app.route("/api/schema/relationships/reject/<rid>", methods=["DELETE"])
     def api_schema_rel_unreject(rid):
-        try: unreject_relationship(base_dir, rid); return jsonify({"ok": True})
+        try: unreject_relationship(bp(), rid); return jsonify({"ok": True})
         except Exception as e: return err(e)
 
     @app.route("/api/schema/neighbours", methods=["GET"])
@@ -935,20 +998,7 @@ def register(app, get_conn, base_dir):
     def api_schema_rank_cfg():
         try:
             if request.method == "PUT":
-                return jsonify({"ok": True, "config": save_config(base_dir, request.get_json(silent=True) or {})})
-            return jsonify({"ok": True, "config": load_config(base_dir), "defaults": DEFAULTS})
+                return jsonify({"ok": True, "config": save_config(bp(), {k: v for k, v in (request.get_json(silent=True) or {}).items() if k not in ("app", "schema")})})
+            return jsonify({"ok": True, "config": load_config(bp()), "defaults": DEFAULTS, "path": str(bp().resolve())})
         except ValueError as e: return err(e)
-        except Exception as e: return err(e)
-
-    @app.route("/api/schema/ranking/export", methods=["GET"])
-    def api_schema_rank_export():
-        load_config(base_dir)
-        return send_file(str(cfg_path(base_dir)), as_attachment=True, download_name=CONFIG_NAME)
-
-    @app.route("/api/schema/ranking/import", methods=["POST"])
-    def api_schema_rank_import():
-        try:
-            f = request.files.get("file")
-            if not f: raise ValueError("no file uploaded")
-            return jsonify({"ok": True, "config": import_config(base_dir, f.read(2 * 1024 * 1024 + 1))})
         except Exception as e: return err(e)
