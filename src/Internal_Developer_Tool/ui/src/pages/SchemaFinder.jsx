@@ -80,8 +80,8 @@ export default function SchemaFinder({ schema, extra = '', RelView, loadCols, st
           </div>
           <div style={{ display: 'flex', gap: 6, marginTop: 8, alignItems: 'center' }}>
             <button className="btn btn-sm btn-primary" disabled={sel.length !== 1 || busy} onClick={() => neighbours(sel[0])} title={sel.length !== 1 ? 'Select exactly one table' : 'Neighbours ranked with the ranking configuration'}>Find Neighbours</button>
-            <button className="btn btn-sm" disabled={sel.length !== 2} onClick={() => setCmp([sel[0], sel[1]])} title="Compare every candidate column mapping between exactly two tables">Compare Candidates</button>
             <button className="btn btn-sm btn-primary" disabled={sel.length < 2 || busy} onClick={find} title={sel.length < 2 ? 'Select at least two tables' : ''}>{busy ? 'Searching…' : 'Find Relationships'}</button>
+            <button className="btn btn-sm" disabled={sel.length !== 2} onClick={() => setCmp([sel[0], sel[1]])} title="Compare every candidate column mapping between exactly two tables">Compare Candidates</button>
           </div>
           {stats && <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 6 }}>Graph: {stats.tables} tables, {stats.fk_edges} FK, {stats.inferred_edges} inferred, {stats.components} groups · built {stats.built.replace('T', ' ')} <button className="btn btn-sm" onClick={refresh}>Refresh</button> <button className="btn btn-sm" disabled={!sel.length} onClick={() => { setSel([]); setRes(null); setNb(null); setErr('') }}>Clear</button></div>}
           {!stats && <div style={{ marginTop: 6 }}><button className="btn btn-sm" disabled={!sel.length} onClick={() => { setSel([]); setRes(null); setNb(null); setErr('') }}>Clear</button></div>}
@@ -107,7 +107,7 @@ export default function SchemaFinder({ schema, extra = '', RelView, loadCols, st
         {shown && shown.nodes && shown.nodes.length ? <RelView key={pi + ':' + (res ? res.paths.length : nb ? 'n' + nb.shown : '') + ':' + sel.join(',')} g={shown} mode="table" markSelected onEdgeClick={setEdgeSel} afterZoom={[{ label: '⚙ Ranking config', title: 'View or edit relationship ranking configuration', onClick: () => setCfgOpen(true) }]} /> : <div style={{ padding: 20, color: 'var(--text-muted)', fontSize: 12 }}>Select two or more tables and click Find Relationships. Only the selected and connecting tables are drawn.<div style={{ marginTop: 8 }}><button className="btn btn-sm" onClick={() => setCfgOpen(true)}>⚙ Ranking config</button></div></div>}
       </div>
       {cmp && <CandidatePanel a={cmp[0]} b={cmp[1]} base={base} onClose={() => setCmp(null)} onChanged={() => { setRes(null); setNb(null); refresh() }} />}
-      {cfgOpen && <RankingConfig onClose={() => setCfgOpen(false)} onSaved={refresh} />}
+      {cfgOpen && <RankingConfig qs={base} onClose={() => setCfgOpen(false)} onSaved={refresh} />}
     </div>
   )
 }
@@ -122,7 +122,7 @@ function EdgeInfo({ e, onClose, onCompare }) {
       <div style={small}>Join: <code>{e.join}</code></div>
       {e.type !== 'FK' && <div style={small}>Original columns: {e.b_cols.join(', ')} (parent) = {e.a_cols.join(', ')} (child)<br />Normalized: {(e.norm_b || []).join(', ')} = {(e.norm_a || []).join(', ')}</div>}
       <div style={small}>Cardinality (parent → child): <b>{e.type !== 'FK' && e.cardinality_basis === 'INFERRED_METADATA' ? 'Likely ' : ''}{e.cardinality || 'UNKNOWN'}</b> <span style={{ color: 'var(--text-muted)' }}>({(e.cardinality_basis || 'UNKNOWN').toLowerCase().replace('_', ' ')})</span>{e.observed_cardinality && <> · observed in data{v && v.sampled ? ' (sample)' : ''}: <b>{e.observed_cardinality}</b></>}</div>
-      {e.datatype_class && <div style={small}>Datatypes: <b>{e.datatype_class}</b>{e.conv && e.conv.length > 0 && <> · conversion {e.conv.map(c => c.strategy + ' (' + c.side + ')').join(', ')}</>}{e.requires_validation && ' · needs data validation'}</div>}
+      {e.datatype_class && <div style={small}>Datatypes: <b>{e.datatype_class}</b>{(e.conv || []).filter(Boolean).length > 0 && <> · conversion {e.conv.filter(Boolean).map(c => c.strategy + ' (' + c.side + ')').join(', ')}</>}{e.requires_validation && ' · needs data validation'}</div>}
       {onCompare && <button className="btn btn-sm" onClick={onCompare}>Compare candidates</button>}
       {e.ambiguous_direction && <div style={{ ...small, color: 'var(--text-muted)' }}>Direction is a guess: neither column is a key.</div>}
       <div style={small}><b>Evidence</b></div>
@@ -155,7 +155,7 @@ function CandidatePanel({ a, b, base, onClose, onChanged }) {
             <thead><tr>{['Mapping', 'Datatypes', 'Score', 'Status', 'Data validation', ''].map(h => <th key={h} style={{ ...cell, textAlign: 'left' }}>{h}</th>)}</tr></thead>
             <tbody>{list.map(c => { const v = c.data_validation; return <tr key={c.rel_id} style={{ opacity: c.status === 'REJECTED' ? 0.55 : 1 }}>
               <td style={cell}><code>{c.label}</code><div style={{ color: 'var(--text-muted)' }}>parent {tn(c.parent)} → child {tn(c.child)} · {c.cardinality}</div></td>
-              <td style={cell}>{c.datatype_class}<div style={{ color: 'var(--text-muted)' }}>{(c.ptypes || []).join(',')} / {(c.ctypes || []).join(',')}{c.conv && c.conv.length > 0 && ' · ' + c.conv.map(x => x.strategy).join(',')}</div></td>
+              <td style={cell}>{c.datatype_class}<div style={{ color: 'var(--text-muted)' }}>{(c.ptypes || []).join(',')} / {(c.ctypes || []).join(',')}{(c.conv || []).filter(Boolean).length > 0 && ' · ' + c.conv.filter(Boolean).map(x => x.strategy).join(',')}</div></td>
               <td style={cell}><b>{c.rank_score}</b></td>
               <td style={cell}><b>{c.classification}</b>{c.status === 'REJECTED' && ' (rejected)'}</td>
               <td style={cell}>{!v ? 'Not validated' : v.status !== 'VALIDATED' ? v.status + (v.error ? ': ' + v.error : '') + ' (unvalidated, not disproven)' : `${v.match_pct}% of ${v.child_rows} child rows match${v.sampled ? ' (sampled)' : ''}; conversion failures ${v.conversion_failure_pct}%; parent unique ${v.parent_unique_pct != null ? v.parent_unique_pct + '%' : 'n/a'}`}</td>
@@ -163,7 +163,7 @@ function CandidatePanel({ a, b, base, onClose, onChanged }) {
                 <button className="btn btn-sm" disabled={!!busy} onClick={() => post('/api/schema/relationships/validate', c, {}, 'v')}>{busy === c.rel_id + 'v' ? 'Validating…' : 'Validate Candidate'}</button>{' '}
                 {c.status === 'CONFIRMED' ? <button className="btn btn-sm" onClick={() => del(c.rel_id, 'confirm')}>Remove confirmation</button>
                   : c.status === 'REJECTED' ? <button className="btn btn-sm" onClick={() => del(c.rel_id, 'reject')}>Undo reject</button>
-                  : <><button className="btn btn-sm btn-primary" disabled={!!busy} onClick={() => post('/api/schema/relationships/confirm', c, { strategy: (c.conv && c.conv[0] && c.conv[0].strategy) || 'DIRECT' }, 'c')}>Confirm Relationship</button>{' '}
+                  : <><button className="btn btn-sm btn-primary" disabled={!!busy} onClick={() => post('/api/schema/relationships/confirm', c, { strategy: ((c.conv || []).find(Boolean) || {}).strategy || 'DIRECT' }, 'c')}>Confirm Relationship</button>{' '}
                     <button className="btn btn-sm" disabled={!!busy} onClick={() => { const r = prompt('Reason (optional)') ; if (r !== null) post('/api/schema/relationships/reject', c, { reason: r }, 'r') }}>Reject Candidate</button></>}{' '}
                 <button className="btn btn-sm" onClick={() => setShow({ c, what: 'ev' })}>View Evidence</button>{' '}
                 <button className="btn btn-sm" onClick={() => setShow({ c, what: 'sql' })}>View Generated SQL</button>
@@ -180,9 +180,6 @@ function CandidatePanel({ a, b, base, onClose, onChanged }) {
 
 function ConversionRules({ cfg, setCfg }) {
   const rules = cfg.conv_rules || [], set = (i, k, v) => setCfg({ ...cfg, conv_rules: rules.map((r, j) => j === i ? { ...r, [k]: v } : r) })
-  const rel = (list, kind) => list && list.length > 0 && <div><b style={{ fontSize: 11 }}>{kind === 'confirm' ? 'Confirmed' : 'Rejected'} relationships</b>
-    {list.map(r => <div key={r.id} style={{ fontSize: 11, display: 'flex', gap: 6 }}><span style={{ flex: 1 }}>{r.parent.split('.')[1]}.{r.pcols.join(',')} ← {r.child.split('.')[1]}.{r.ccols.join(',')}{r.strategy && r.strategy !== 'DIRECT' ? ' (' + r.strategy + ')' : ''}</span>
-      <button className="btn btn-sm" onClick={() => setCfg({ ...cfg, [kind === 'confirm' ? 'confirmed' : 'rejected']: list.filter(x => x.id !== r.id) })}>Remove</button></div>)}</div>
   return (
     <div>
       <b style={{ fontSize: 11 }}>Datatype conversion rules</b>
@@ -191,7 +188,31 @@ function ConversionRules({ cfg, setCfg }) {
         <input type="checkbox" checked={!!r.enabled} onChange={e => set(i, 'enabled', e.target.checked)} />
         <span style={{ flex: 1 }}>{r.source} → {r.target} <code>{r.strategy}</code> <span style={{ color: 'var(--text-muted)' }}>{r.description}</span></span>
         penalty <input type="number" min="0" value={r.penalty} onChange={e => set(i, 'penalty', Number(e.target.value))} style={{ width: 55 }} /></div>)}
-      {rel(cfg.confirmed, 'confirm')}{rel(cfg.rejected, 'reject')}
+    </div>
+  )
+}
+
+function RelationshipLists({ cfg, setCfg }) {
+  const rel = (kind, label) => { const list = cfg[kind] || []; return <div><b style={{ fontSize: 11 }}>{label} relationships</b>
+    {!list.length && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>None.</div>}
+    {list.map(r => <div key={r.id} style={{ fontSize: 11, display: 'flex', gap: 6, alignItems: 'center' }}><span style={{ flex: 1 }}>{r.parent.split('.')[1]}.{r.pcols.join(',')} ← {r.child.split('.')[1]}.{r.ccols.join(',')}{r.strategy && r.strategy !== 'DIRECT' ? ' (' + r.strategy + ')' : ''}</span>
+      <button className="btn btn-sm" title="Delete" onClick={() => { if (confirm(`Delete the ${label.toLowerCase()} relationship ${r.parent.split('.')[1]}.${r.pcols.join(',')} ← ${r.child.split('.')[1]}.${r.ccols.join(',')}?`)) setCfg({ ...cfg, [kind]: list.filter(x => x.id !== r.id) }) }}>✕</button></div>)}</div> }
+  return <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>{rel('confirmed', 'Confirmed')}{rel('rejected', 'Rejected')}</div>
+}
+
+function ListEditor({ items, onChange, label, hint }) {
+  const [add, setAdd] = useState('')
+  const set = (i, v) => onChange(items.map((x, j) => j === i ? v.toUpperCase() : x))
+  const push = () => { const v = add.trim().toUpperCase(); if (v && !items.includes(v)) onChange([...items, v]); setAdd('') }
+  return (
+    <div>
+      <b style={{ fontSize: 11 }}>{label}</b>{hint && <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>{hint}</div>}
+      {items.map((x, i) => <div key={i} style={{ display: 'flex', gap: 6, marginTop: 2 }}>
+        <input style={{ fontSize: 11, flex: 1 }} value={x} onChange={e => set(i, e.target.value)} />
+        <button className="btn btn-sm" title="Delete" onClick={() => { if (confirm(`Delete "${x}" from ${label}?`)) onChange(items.filter((_, j) => j !== i)) }}>✕</button></div>)}
+      <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
+        <input style={{ fontSize: 11, flex: 1 }} placeholder="Add a name and press Enter" value={add} onChange={e => setAdd(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') push() }} />
+        <button className="btn btn-sm" onClick={push}>+ Add</button></div>
     </div>
   )
 }
@@ -210,7 +231,7 @@ function NamingRules({ cfg, setCfg }) {
           <td><input style={cell} value={r.replacement} disabled={r.type === 'PREFIX'} onChange={e => set(i, 'replacement', e.target.value.toUpperCase())} /></td>
           <td><input style={{ ...cell, width: 44 }} type="number" value={r.priority} onChange={e => set(i, 'priority', +e.target.value)} /></td>
           <td><input style={cell} value={r.description || ''} onChange={e => set(i, 'description', e.target.value)} /></td>
-          <td><button className="btn btn-sm" title="Delete rule" onClick={() => setCfg({ ...cfg, naming: rules.filter((_, j) => j !== i) })}>✕</button></td></tr>)}
+          <td><button className="btn btn-sm" title="Delete rule" onClick={() => { if (confirm(`Delete naming rule ${r.type} "${r.pattern}"${r.replacement ? ' → ' + r.replacement : ''}?`)) setCfg({ ...cfg, naming: rules.filter((_, j) => j !== i) }) }}>✕</button></td></tr>)}
       </tbody></table>
       <button className="btn btn-sm" onClick={() => setCfg({ ...cfg, naming: [...rules, { id: '', type: 'ABBREVIATION', pattern: '', replacement: '', priority: 20, enabled: true, description: '' }] })}>+ Add rule</button>
     </div>
@@ -229,42 +250,62 @@ function InferenceWeights({ cfg, setCfg }) {
   )
 }
 
-export function RankingConfig({ onClose, onSaved }) {
-  const [cfg, setCfg] = useState(null), [defs, setDefs] = useState(null), [msg, setMsg] = useState('')
-  const load = () => fetch('/api/schema/ranking/config').then(r => r.json()).then(d => { if (d.ok) { setCfg(d.config); setDefs(d.defaults) } else setMsg(d.error) })
+const TABS = [
+  { id: 'weights', label: 'Relationship weights', keys: ['weights'], sheet: 'RelationshipWeights' },
+  { id: 'params', label: 'Parameters', keys: ['params'], sheet: 'RankingParameters' },
+  { id: 'cols', label: 'Excluded columns (inference)', keys: ['col_excl'], sheet: 'ColumnExclusions' },
+  { id: 'tabs', label: 'Excluded tables', keys: ['tab_excl'], sheet: 'TableExclusions' },
+  { id: 'inf', label: 'Inference scoring', keys: ['inf_weights'], sheet: 'InferenceWeights' },
+  { id: 'conv', label: 'Datatype conversion rules', keys: ['conv_rules'], sheet: 'DatatypeConversionRules' },
+  { id: 'naming', label: 'Column naming rules', keys: ['naming'], sheet: 'ColumnNamingRules' },
+  { id: 'rels', label: 'Confirmed / rejected', keys: ['confirmed', 'rejected'], sheet: 'ConfirmedRelationships, RejectedRelationships' },
+]
+
+// qs = "schema=..&app=..[&vm_ip=..]": the workbook is specific to the application and the DB schema.
+export function RankingConfig({ onClose, onSaved, qs = '' }) {
+  const [cfg, setCfg] = useState(null), [defs, setDefs] = useState(null), [msg, setMsg] = useState(''), [path, setPath] = useState(''), [tab, setTab] = useState('weights')
+  const url = '/api/schema/ranking/config?' + qs
+  const load = () => fetch(url).then(r => r.json()).then(d => { if (d.ok) { setCfg(d.config); setDefs(d.defaults); setPath(d.path || '') } else setMsg(d.error) })
   useEffect(() => { load() }, [])
-  const save = async c => {
-    const d = await fetch('/api/schema/ranking/config', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(c || cfg) }).then(r => r.json())
-    if (d.ok) { setCfg(d.config); setMsg('Saved (version ' + d.config.meta.version + ')'); onSaved && onSaved() } else setMsg(d.error)
+  const put = async (body, keys) => {
+    const d = await fetch(url, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(r => r.json()).catch(() => ({ error: 'Request failed' }))
+    if (d.ok) {
+      setCfg(c => { const n = { ...c, meta: d.config.meta }; keys.forEach(k => { n[k] = d.config[k] }); return n })     // other tabs keep their unsaved edits
+      setMsg('Saved (version ' + d.config.meta.version + ')'); onSaved && onSaved()
+    } else setMsg(d.error)
   }
-  const upload = async f => {
-    if (!f) return
-    const fd = new FormData(); fd.append('file', f)
-    const d = await fetch('/api/schema/ranking/import', { method: 'POST', body: fd }).then(r => r.json())
-    if (d.ok) { setCfg(d.config); setMsg('Imported (version ' + d.config.meta.version + ')'); onSaved && onSaved() } else setMsg(d.error)
+  const saveTab = t => put(Object.fromEntries(t.keys.map(k => [k, cfg[k]])), t.keys)
+  const restore = () => {
+    if (!confirm('Restore ALL ranking configuration tabs to the defaults?\nConfirmed and rejected relationships are kept.')) return
+    const keys = ['weights', 'params', 'col_excl', 'tab_excl', 'naming', 'inf_weights', 'conv_rules']
+    put(Object.fromEntries(keys.map(k => [k, defs[k]])), keys)
   }
-  const setIn = (sec, k, v) => setCfg({ ...cfg, [sec]: { ...cfg[sec], [k]: v } })
-  const list = (k, label) => <div><b style={{ fontSize: 11 }}>{label}</b><textarea rows={5} style={{ width: '100%', fontSize: 11 }} value={cfg[k].join('\n')} onChange={e => setCfg({ ...cfg, [k]: e.target.value.split('\n').map(s => s.trim()).filter(Boolean) })} /></div>
+  const num = (sec, k) => <div key={k} style={{ display: 'flex', gap: 6, fontSize: 11 }}><span style={{ flex: 1 }}>{k}</span><input type="number" step="0.1" min="0" value={cfg[sec][k]} onChange={e => setCfg({ ...cfg, [sec]: { ...cfg[sec], [k]: e.target.value } })} style={{ width: 90 }} /></div>
+  const cur = TABS.find(t => t.id === tab)
   return (
     <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)', zIndex: 3300, display: 'flex', alignItems: 'center', justifyContent: 'center' }} onClick={onClose}>
-      <div onClick={e => e.stopPropagation()} style={{ ...box, width: 860, maxWidth: '96vw', maxHeight: '88vh', overflow: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
-        <div style={{ display: 'flex', alignItems: 'center' }}><b>Relationship ranking configuration</b><button onClick={onClose} style={{ marginLeft: 'auto', border: 'none', background: 'none', cursor: 'pointer', color: 'var(--text)' }}>✕</button></div>
+      <div onClick={e => e.stopPropagation()} style={{ ...box, width: 860, maxWidth: '96vw', height: '80vh', overflow: 'hidden', display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', flexShrink: 0 }}><b>Relationship ranking configuration</b><button onClick={onClose} style={{ marginLeft: 'auto', border: 'none', background: 'none', cursor: 'pointer', color: 'var(--text)' }}>✕</button></div>
         {!cfg ? <div>{msg || 'Loading…'}</div> : <>
-          <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Version {cfg.meta.version} · {cfg.meta.modified} · relationship_ranking_config.xlsx</div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <div><b style={{ fontSize: 11 }}>Relationship weights</b>{Object.keys(cfg.weights).map(k => <div key={k} style={{ display: 'flex', gap: 6, fontSize: 11 }}><span style={{ flex: 1 }}>{k}</span><input type="number" step="0.1" min="0" value={cfg.weights[k]} onChange={e => setIn('weights', k, e.target.value)} style={{ width: 70 }} /></div>)}</div>
-            <div><b style={{ fontSize: 11 }}>Parameters</b>{Object.keys(cfg.params).map(k => <div key={k} style={{ display: 'flex', gap: 6, fontSize: 11 }}><span style={{ flex: 1 }}>{k}</span><input type="number" step="0.1" min="0" value={cfg.params[k]} onChange={e => setIn('params', k, e.target.value)} style={{ width: 70 }} /></div>)}</div>
-            {list('col_excl', 'Excluded columns (inference)')}{list('tab_excl', 'Excluded tables')}
+          <div style={{ fontSize: 11, color: 'var(--text-muted)', flexShrink: 0 }}>Version {cfg.meta.version} · {cfg.meta.modified}<br />File: <code style={{ wordBreak: 'break-all' }}>{path}</code></div>
+          <div style={{ display: 'flex', gap: 2, flexWrap: 'wrap', borderBottom: '1px solid var(--border)', flexShrink: 0 }}>
+            {TABS.map(t => <button key={t.id} className="btn btn-sm" onClick={() => { setTab(t.id); setMsg('') }} style={{ borderBottomLeftRadius: 0, borderBottomRightRadius: 0, fontWeight: tab === t.id ? 700 : 400, background: tab === t.id ? 'var(--accent, #2563eb)' : undefined, color: tab === t.id ? '#fff' : undefined }}>{t.label}</button>)}
           </div>
-          <InferenceWeights cfg={cfg} setCfg={setCfg} />
-          <ConversionRules cfg={cfg} setCfg={setCfg} />
-          <NamingRules cfg={cfg} setCfg={setCfg} />
-          {msg && <div style={{ fontSize: 11 }}>{msg}</div>}
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            <button className="btn btn-sm btn-primary" onClick={() => save()}>Save</button>
-            <button className="btn btn-sm" onClick={() => { if (confirm('Restore default ranking configuration?')) save({ weights: defs.weights, params: defs.params, col_excl: defs.col_excl, tab_excl: defs.tab_excl, naming: defs.naming, inf_weights: defs.inf_weights }) }}>Restore defaults</button>
-            <a className="btn btn-sm" href="/api/schema/ranking/export" download>Download .xlsx</a>
-            <label className="btn btn-sm" style={{ cursor: 'pointer' }}>Upload .xlsx<input type="file" accept=".xlsx" style={{ display: 'none' }} onChange={e => { upload(e.target.files[0]); e.target.value = '' }} /></label>
+          <div style={{ fontSize: 10, color: 'var(--text-muted)', flexShrink: 0 }}>Excel sheet: {cur.sheet}</div>
+          <div style={{ flex: '1 1 auto', minHeight: 0, overflow: 'auto', paddingRight: 4 }}>
+            {tab === 'weights' && <div><b style={{ fontSize: 11 }}>Relationship weights</b>{Object.keys(cfg.weights).map(k => num('weights', k))}</div>}
+            {tab === 'params' && <div><b style={{ fontSize: 11 }}>Parameters</b>{Object.keys(cfg.params).map(k => num('params', k))}</div>}
+            {tab === 'cols' && <ListEditor label="Excluded columns (inference)" items={cfg.col_excl} onChange={v => setCfg({ ...cfg, col_excl: v })} hint="Columns never used to infer relationships." />}
+            {tab === 'tabs' && <ListEditor label="Excluded tables" items={cfg.tab_excl} onChange={v => setCfg({ ...cfg, tab_excl: v })} hint="Tables never used to infer relationships." />}
+            {tab === 'inf' && <InferenceWeights cfg={cfg} setCfg={setCfg} />}
+            {tab === 'conv' && <ConversionRules cfg={cfg} setCfg={setCfg} />}
+            {tab === 'naming' && <NamingRules cfg={cfg} setCfg={setCfg} />}
+            {tab === 'rels' && <RelationshipLists cfg={cfg} setCfg={setCfg} />}
+          </div>
+          {msg && <div style={{ fontSize: 11, flexShrink: 0 }}>{msg}</div>}
+          <div style={{ display: 'flex', gap: 6, flexShrink: 0, borderTop: '1px solid var(--border)', paddingTop: 8 }}>
+            <button className="btn btn-sm btn-primary" onClick={() => saveTab(cur)}>Save</button>
+            <button className="btn btn-sm" style={{ marginLeft: 'auto' }} onClick={restore}>Restore defaults</button>
           </div>
         </>}
       </div>
