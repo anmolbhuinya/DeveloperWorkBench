@@ -21,7 +21,7 @@ function Panel({ kind, title, noun, statuses, done, action }) {
   const [busy, setBusy]     = useState(false)
   const [confirmDel, setConfirmDel] = useState(null)   // item awaiting delete confirmation
   const [jobs, setJobs]     = useState({})        // item id -> latest AI job
-  const [openLog, setOpenLog] = useState({})      // item id -> log expanded
+  const [openLog, setOpenLog] = useState({}), [collapsed, setCollapsed] = useState({})      // item id -> log expanded
   const timer = useRef(null)
   const [offline, setOffline] = useState(false)
 
@@ -183,7 +183,8 @@ function Panel({ kind, title, noun, statuses, done, action }) {
           ) : (
             <>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span style={{ fontWeight: 600, fontSize: 13, flex: 1, wordBreak: 'break-word' }}>{it.title}</span>
+                <button className="btn btn-sm" style={{ padding: '0 6px' }} title={collapsed[it.id] ? 'Expand' : 'Collapse'} onClick={() => setCollapsed(c => ({ ...c, [it.id]: !c[it.id] }))}>{collapsed[it.id] ? '▸' : '▾'}</button>
+                <span style={{ fontWeight: 600, fontSize: 13, flex: 1, wordBreak: 'break-word', cursor: 'pointer' }} onClick={() => setCollapsed(c => ({ ...c, [it.id]: !c[it.id] }))}>{it.title}</span>
                 <button className={`badge ${it.status === done ? 'badge-success' : 'badge-warning'}`}
                   style={{ cursor: 'pointer', border: 'none' }} disabled={busy}
                   title={`Click to mark ${it.status === done ? statuses[0] : done}`}
@@ -193,7 +194,7 @@ function Panel({ kind, title, noun, statuses, done, action }) {
                 <button className="btn btn-sm" disabled={busy || ix === items.length - 1} title="Move down" onClick={() => move(it, 'down')}>▼</button>
                 <button className="btn btn-sm" disabled={busy || ix === items.length - 1} title="Move to bottom" onClick={() => move(it, 'bottom')}>⤓ Bottom</button>
               </div>
-              {it.description && <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{it.description}</div>}
+              {it.description && !collapsed[it.id] && <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{it.description}</div>}
               <div style={{ display: 'flex', alignItems: 'center', marginTop: 6, gap: 6 }}>
                 <span style={{ fontSize: 11, color: 'var(--text-muted)', flex: 1 }}>Added {it.created}{it.updated !== it.created ? ` · updated ${it.updated}` : ''}</span>
                 {(() => {
