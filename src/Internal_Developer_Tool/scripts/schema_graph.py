@@ -376,7 +376,7 @@ def neighbours(graph, table, cfg, inferred=False, depth=1, limit=None):
     """Tables within `depth` relationships of `table`, the cheapest (by the ranking config) first, capped at `limit`."""
     table = table.upper()
     if table not in graph.adj: raise ValueError("table not found in graph: " + table)
-    depth = max(1, min(int(depth or 1), 3)); limit = max(1, min(int(limit or cfg["params"].get("MAX_NEIGHBOURS", 30)), 200))
+    depth = max(1, min(int(depth or 1), 20)); limit = max(1, min(int(limit or cfg["params"].get("MAX_NEIGHBOURS", 30)), 200))
     best, back, fr, hop = {table: 0.0}, {}, [table], {table: 0}
     for _ in range(depth):
         nxt = []
