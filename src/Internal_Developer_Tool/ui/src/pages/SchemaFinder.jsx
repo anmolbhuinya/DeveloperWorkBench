@@ -10,7 +10,7 @@ export default function SchemaFinder({ schema, extra = '', RelView, loadCols, st
   const [sel, setSel] = useState([]), [text, setText] = useState(''), [sugg, setSugg] = useState([]), [hi, setHi] = useState(0)
   const [inf, setInf] = useState(false), [maxPaths, setMaxPaths] = useState(5), [depth, setDepth] = useState(10)
   const [res, setRes] = useState(null), [busy, setBusy] = useState(false), [err, setErr] = useState(''), [pi, setPi] = useState(-1)
-  const [nb, setNb] = useState(null), [nbDepth, setNbDepth] = useState(1)
+  const [nb, setNb] = useState(null)
   const [stats, setStats] = useState(null), [cfgOpen, setCfgOpen] = useState(false)
   const base = `schema=${encodeURIComponent(schema)}${q(extra)}`
   const tm = useRef(null)
@@ -23,7 +23,7 @@ export default function SchemaFinder({ schema, extra = '', RelView, loadCols, st
     return () => clearTimeout(tm.current)
   }, [text, sel])
 
-  const neighbours = async (t, d = nbDepth) => {
+  const neighbours = async (t, d = Math.min(depth, 3)) => {
     setBusy(true); setErr(''); setRes(null); setNb(null); setPi(-1)
     try {
       const r = await fetch(`/api/schema/neighbours?${base}&table=${encodeURIComponent(t)}&depth=${d}${inf ? '&inferred=1' : ''}`).then(r => r.json())
@@ -70,18 +70,19 @@ export default function SchemaFinder({ schema, extra = '', RelView, loadCols, st
             </div>}
           </div>
           <div style={{ display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap', alignItems: 'center', fontSize: 11 }}>
-            <button className="btn btn-sm btn-primary" disabled={sel.length < 2 || busy} onClick={find} title={sel.length < 2 ? 'Select at least two tables' : ''}>{busy ? 'Searching…' : 'Find Relationships'}</button>
-            <button className="btn btn-sm" disabled={!sel.length} onClick={() => { setSel([]); setRes(null); setNb(null); setErr('') }}>Clear All</button>
-            <button className="btn btn-sm" disabled={!sel.length || busy} onClick={() => neighbours(sel[sel.length - 1])} title="Neighbours of the last selected table, ranked with the same configuration">Find neighbour tables</button>
-            <span>Steps <select value={nbDepth} onChange={e => setNbDepth(+e.target.value)}>{[1, 2, 3].map(n => <option key={n}>{n}</option>)}</select></span>
             <label style={{ cursor: 'pointer' }}><input type="checkbox" checked={inf} onChange={e => setInf(e.target.checked)} /> Include inferred</label>
             <span>Paths <select value={maxPaths} onChange={e => setMaxPaths(+e.target.value)}>{[1, 3, 5, 10, 20].map(n => <option key={n}>{n}</option>)}</select></span>
             <span>Depth <select value={depth} onChange={e => setDepth(+e.target.value)}>{[2, 4, 6, 8, 10, 15, 20].map(n => <option key={n}>{n}</option>)}</select></span>
           </div>
+          <div style={{ display: 'flex', gap: 6, marginTop: 8, alignItems: 'center' }}>
+            <button className="btn btn-sm btn-primary" disabled={sel.length < 2 || busy} onClick={find} title={sel.length < 2 ? 'Select at least two tables' : ''}>{busy ? 'Searching…' : 'Find Relationships'}</button>
+            <button className="btn btn-sm btn-primary" disabled={sel.length !== 1 || busy} onClick={() => neighbours(sel[0])} title={sel.length !== 1 ? 'Select exactly one table' : 'Neighbours ranked with the ranking configuration'}>Find Neighbours</button>
+            <button className="btn btn-sm" disabled={!sel.length} onClick={() => { setSel([]); setRes(null); setNb(null); setErr('') }}>Clear</button>
+          </div>
           {stats && <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 6 }}>Graph: {stats.tables} tables, {stats.fk_edges} FK, {stats.inferred_edges} inferred, {stats.components} groups · built {stats.built.replace('T', ' ')} <button className="btn btn-sm" onClick={refresh}>Refresh</button> <button className="btn btn-sm" onClick={() => setCfgOpen(true)}>Ranking config</button></div>}
         </div>
         {err && <div style={{ color: 'var(--red, #c00)', fontSize: 12 }}>{err}</div>}
-        {nb && <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{nb.status === 'NO_CONNECTION' ? 'This table has no relationships' + (inf ? '.' : ' - try including inferred.') : `Showing the ${nb.shown} closest of ${nb.total} related table(s), ranked by the ranking configuration.`}</div>}
+        {nb && <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{nb.status === 'NO_CONNECTION' ? 'This table has no relationships' + (inf ? '.' : ' - try including inferred.') : `Steps: ${nb.steps} · showing the ${nb.shown} closest of ${nb.total} related table(s), ranked by the ranking configuration.`}</div>}
         {res && <div style={{ fontSize: 12 }}>
           {(res.message || STATUS[res.status]) && res.status !== 'OK' && <div style={{ color: 'var(--text-muted)', marginBottom: 4 }}>{res.message || STATUS[res.status]}{res.status === 'TIMEOUT' && ' ' + STATUS.TIMEOUT}</div>}
           {res.warning && <div style={{ color: 'var(--text-muted)' }}>{res.warning}</div>}

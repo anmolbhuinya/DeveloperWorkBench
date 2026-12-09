@@ -377,7 +377,7 @@ def neighbours(graph, table, cfg, inferred=False, depth=1, limit=None):
     table = table.upper()
     if table not in graph.adj: raise ValueError("table not found in graph: " + table)
     depth = max(1, min(int(depth or 1), 3)); limit = max(1, min(int(limit or cfg["params"].get("MAX_NEIGHBOURS", 30)), 200))
-    best, back, fr = {table: 0.0}, {}, [table]
+    best, back, fr, hop = {table: 0.0}, {}, [table], {table: 0}
     for _ in range(depth):
         nxt = []
         for u in fr:
@@ -387,7 +387,7 @@ def neighbours(graph, table, cfg, inferred=False, depth=1, limit=None):
                 c = best[u] + graph.cost(e, cfg, inferred)
                 if v not in best or c < best[v] - 1e-9:
                     if v not in best: nxt.append(v)
-                    best[v] = c; back[v] = (u, e)
+                    best[v] = c; back[v] = (u, e); hop[v] = hop[u] + 1
         fr = nxt
     keep = sorted((t for t in best if t != table), key=lambda t: (best[t], t))[:limit]
     ks, edges = set(keep) | {table}, {}
@@ -398,7 +398,7 @@ def neighbours(graph, table, cfg, inferred=False, depth=1, limit=None):
     for e in graph.edges:                                       # relationships between the shown tables
         if e["a"] in ks and e["b"] in ks and (inferred or e["type"] == "FK"): edges[e["id"]] = e
     nodes, root = _view_nodes(graph, ns, [_edge_out(e) for e in edges.values()], table, {table})
-    return {"nodes": nodes, "root": root, "edges": [_edge_out(e) for e in edges.values()], "total": len(best) - 1, "shown": len(keep), "status": "OK" if len(best) > 1 else "NO_CONNECTION"}
+    return {"nodes": nodes, "root": root, "edges": [_edge_out(e) for e in edges.values()], "total": len(best) - 1, "shown": len(keep), "steps": max([hop[t] for t in ks] + [0]), "status": "OK" if len(best) > 1 else "NO_CONNECTION"}
 
 
 # ---------------------------------------------------------------- cache + search
