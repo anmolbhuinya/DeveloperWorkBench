@@ -21316,6 +21316,14 @@ done
         except Exception as e:
             return jsonify({"ok": False, "error": str(e)})
 
+    def _schema_graph_conn():
+        _vm = request.args.get("vm_ip", "")
+        return _remote_db_connect(_vm) if _vm else _get_db_connection()
+    _sgd = str(Path(__file__).resolve().parent)
+    if _sgd not in sys.path: sys.path.insert(0, _sgd)
+    import schema_graph as _sg
+    _sg.register(app, _schema_graph_conn, str(Path(__file__).resolve().parent))
+
     @app.route("/api/local-app/payor/db/search-tables", methods=["GET"])
     def api_local_payor_db_search_tables():
         try:

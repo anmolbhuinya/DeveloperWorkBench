@@ -1,0 +1,131 @@
+import { useState, useEffect, useRef } from 'react'
+
+// Schema Relationship Viewer > "Find relationships": pick 2+ tables, see the ranked paths / join tree between them, copy the Oracle JOIN SQL.
+// RelView is passed in by ResultTools (avoids a circular import).
+const box = { border: '1px solid var(--border)', borderRadius: 6, padding: 8, background: 'var(--surface)' }
+const STATUS = { NO_CONNECTION: 'No relationship found between the selected tables.', TIMEOUT: 'Search timed out - partial results shown.', LIMIT_REACHED: 'Path limit reached - more paths exist.', PARTIAL: 'Only some of the tables are connected.' }
+const q = (extra) => (extra ? (extra.startsWith('&') ? extra : '&' + extra) : '')
+
+export default function SchemaFinder({ schema, extra = '', RelView }) {
+  const [sel, setSel] = useState([]), [text, setText] = useState(''), [sugg, setSugg] = useState([]), [hi, setHi] = useState(0)
+  const [inf, setInf] = useState(false), [maxPaths, setMaxPaths] = useState(5), [depth, setDepth] = useState(10)
+  const [res, setRes] = useState(null), [busy, setBusy] = useState(false), [err, setErr] = useState(''), [pi, setPi] = useState(-1)
+  const [stats, setStats] = useState(null), [cfgOpen, setCfgOpen] = useState(false)
+  const base = `schema=${encodeURIComponent(schema)}${q(extra)}`
+  const tm = useRef(null)
+
+  useEffect(() => { fetch(`/api/schema/graph/stats?${base}`).then(r => r.json()).then(d => d.ok ? setStats(d.stats) : setErr(d.error)).catch(() => {}) }, [schema])
+  useEffect(() => {                                        // debounced autocomplete over the cached metadata
+    clearTimeout(tm.current)
+    if (!text.trim()) { setSugg([]); return }
+    tm.current = setTimeout(() => fetch(`/api/schema/tables/search?${base}&q=${encodeURIComponent(text)}`).then(r => r.json()).then(d => { setSugg((d.tables || []).filter(t => !sel.includes(t))); setHi(0) }).catch(() => {}), 200)
+    return () => clearTimeout(tm.current)
+  }, [text, sel])
+
+  const add = t => { if (t && !sel.includes(t)) setSel([...sel, t]); setText(''); setSugg([]) }
+  const key = e => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); setHi(h => Math.min(h + 1, sugg.length - 1)) }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setHi(h => Math.max(h - 1, 0)) }
+    else if (e.key === 'Enter') { e.preventDefault(); add(sugg[hi]) }
+    else if (e.key === 'Escape') setSugg([])
+    else if (e.key === 'Backspace' && !text && sel.length) setSel(sel.slice(0, -1))
+  }
+  const find = async () => {
+    setBusy(true); setErr(''); setRes(null); setPi(-1)
+    try {
+      const d = await fetch(`/api/schema/relationships/find?${base}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ schema, tables: sel, include_inferred: inf, max_paths: maxPaths, max_depth: depth }) }).then(r => r.json())
+      if (d.ok) setRes(d); else setErr(d.error)
+    } catch (e) { setErr('Request failed') }
+    setBusy(false)
+  }
+  const refresh = async () => {
+    setErr('')
+    const d = await fetch(`/api/schema/graph/refresh?${base}`, { method: 'POST' }).then(r => r.json()).catch(() => ({ error: 'Request failed' }))
+    if (d.stats) setStats(d.stats); if (d.error) setErr(d.error)
+  }
+  const shown = res && (pi >= 0 && res.paths[pi] && !res.approximate
+    ? (() => { const p = res.paths[pi], ids = new Set(p.tables), eid = new Set(p.edges.map(e => e.id)); return { ...res, nodes: res.nodes.filter(n => ids.has(n.id)), edges: res.edges.filter(e => eid.has(e.id)) } })()
+    : res)
+  const copy = t => navigator.clipboard && navigator.clipboard.writeText(t)
+
+  return (
+    <div style={{ display: 'flex', gap: 10, flex: 1, minHeight: 0 }}>
+      <div style={{ width: 380, display: 'flex', flexDirection: 'column', gap: 8, overflow: 'auto' }}>
+        <div style={box}>
+          <div style={{ position: 'relative', display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center', border: '1px solid var(--border)', borderRadius: 4, padding: 4 }}>
+            {sel.map(t => <span key={t} style={{ background: 'var(--accent-bg, #dbeafe)', borderRadius: 10, padding: '1px 4px 1px 8px', fontSize: 11 }}>{t}<button onClick={() => setSel(sel.filter(x => x !== t))} title="Remove" style={{ border: 'none', background: 'none', cursor: 'pointer', color: 'inherit' }}>✕</button></span>)}
+            <input value={text} onChange={e => setText(e.target.value)} onKeyDown={key} placeholder={sel.length ? 'Add table…' : 'Type a table name (partial, any case)'} style={{ flex: 1, minWidth: 120, border: 'none', outline: 'none', background: 'transparent', color: 'var(--text)', fontSize: 12 }} />
+            {sugg.length > 0 && <div style={{ position: 'absolute', top: '100%', left: 0, right: 0, zIndex: 5, ...box, maxHeight: 200, overflow: 'auto', padding: 2 }}>
+              {sugg.map((t, i) => <div key={t} onMouseDown={() => add(t)} onMouseEnter={() => setHi(i)} style={{ padding: '2px 6px', fontSize: 12, cursor: 'pointer', background: i === hi ? 'var(--border)' : 'none' }}>{t}</div>)}
+            </div>}
+          </div>
+          <div style={{ display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap', alignItems: 'center', fontSize: 11 }}>
+            <button className="btn btn-sm btn-primary" disabled={sel.length < 2 || busy} onClick={find} title={sel.length < 2 ? 'Select at least two tables' : ''}>{busy ? 'Searching…' : 'Find Relationships'}</button>
+            <button className="btn btn-sm" disabled={!sel.length} onClick={() => { setSel([]); setRes(null); setErr('') }}>Clear All</button>
+            <label style={{ cursor: 'pointer' }}><input type="checkbox" checked={inf} onChange={e => setInf(e.target.checked)} /> Include inferred</label>
+            <span>Paths <select value={maxPaths} onChange={e => setMaxPaths(+e.target.value)}>{[1, 3, 5, 10, 20].map(n => <option key={n}>{n}</option>)}</select></span>
+            <span>Depth <select value={depth} onChange={e => setDepth(+e.target.value)}>{[2, 4, 6, 8, 10, 15, 20].map(n => <option key={n}>{n}</option>)}</select></span>
+          </div>
+          {stats && <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 6 }}>Graph: {stats.tables} tables, {stats.fk_edges} FK, {stats.inferred_edges} inferred, {stats.components} groups · built {stats.built.replace('T', ' ')} <button className="btn btn-sm" onClick={refresh}>Refresh</button> <button className="btn btn-sm" onClick={() => setCfgOpen(true)}>Ranking config</button></div>}
+        </div>
+        {err && <div style={{ color: 'var(--red, #c00)', fontSize: 12 }}>{err}</div>}
+        {res && <div style={{ fontSize: 12 }}>
+          {(res.message || STATUS[res.status]) && res.status !== 'OK' && <div style={{ color: 'var(--text-muted)', marginBottom: 4 }}>{res.message || STATUS[res.status]}{res.status === 'TIMEOUT' && ' ' + STATUS.TIMEOUT}</div>}
+          {res.warning && <div style={{ color: 'var(--text-muted)' }}>{res.warning}</div>}
+          {res.approximate && res.paths.length > 0 && <div style={{ color: 'var(--text-muted)', marginBottom: 4 }}>Approximate join tree (Steiner approximation) for {res.selected.length} tables.</div>}
+          {res.paths.map((p, i) => <div key={i} style={{ ...box, marginBottom: 6, outline: pi === i ? '2px solid var(--accent, #2563eb)' : 'none', cursor: res.approximate ? 'default' : 'pointer' }} onClick={() => !res.approximate && setPi(pi === i ? -1 : i)}>
+            <div><b>{res.approximate ? 'Join tree' : 'Path ' + p.rank}</b> · score {p.score.total} <span style={{ color: 'var(--text-muted)' }}>(edges {p.score.edge_weights} + hops {p.score.hop_penalty} + inferred {p.score.inferred_penalty}; {p.score.hops} hop(s))</span></div>
+            <div style={{ fontSize: 11, margin: '3px 0' }}>{p.tables.join(' → ')}</div>
+            {p.edges.map(e => <div key={e.id} style={{ fontSize: 10, color: e.type === 'FK' ? 'inherit' : 'var(--text-muted)' }}>{e.from.split('.')[1]} ({e.label}) {e.to.split('.')[1]} {e.type !== 'FK' && <i>[{e.type}]</i>}</div>)}
+            <details onClick={e => e.stopPropagation()}><summary style={{ cursor: 'pointer', fontSize: 11 }}>SQL</summary>
+              <pre style={{ fontSize: 10, whiteSpace: 'pre-wrap', margin: '2px 0' }}>{p.sql}</pre><button className="btn btn-sm" onClick={() => copy(p.sql)}>Copy SQL</button></details>
+          </div>)}
+        </div>}
+      </div>
+      <div style={{ flex: 1, minWidth: 0, ...box, padding: 0 }}>
+        {shown && shown.nodes && shown.nodes.length ? <RelView key={pi + ':' + (res && res.paths.length) + ':' + sel.join(',')} g={{ ...shown, root: '' }} mode="schema" /> : <div style={{ padding: 20, color: 'var(--text-muted)', fontSize: 12 }}>Select two or more tables and click Find Relationships. Only the selected and connecting tables are drawn.</div>}
+      </div>
+      {cfgOpen && <RankingConfig onClose={() => setCfgOpen(false)} onSaved={refresh} />}
+    </div>
+  )
+}
+
+function RankingConfig({ onClose, onSaved }) {
+  const [cfg, setCfg] = useState(null), [defs, setDefs] = useState(null), [msg, setMsg] = useState('')
+  const load = () => fetch('/api/schema/ranking/config').then(r => r.json()).then(d => { if (d.ok) { setCfg(d.config); setDefs(d.defaults) } else setMsg(d.error) })
+  useEffect(() => { load() }, [])
+  const save = async c => {
+    const d = await fetch('/api/schema/ranking/config', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(c || cfg) }).then(r => r.json())
+    if (d.ok) { setCfg(d.config); setMsg('Saved (version ' + d.config.meta.version + ')'); onSaved && onSaved() } else setMsg(d.error)
+  }
+  const upload = async f => {
+    if (!f) return
+    const fd = new FormData(); fd.append('file', f)
+    const d = await fetch('/api/schema/ranking/import', { method: 'POST', body: fd }).then(r => r.json())
+    if (d.ok) { setCfg(d.config); setMsg('Imported (version ' + d.config.meta.version + ')'); onSaved && onSaved() } else setMsg(d.error)
+  }
+  const setIn = (sec, k, v) => setCfg({ ...cfg, [sec]: { ...cfg[sec], [k]: v } })
+  const list = (k, label) => <div><b style={{ fontSize: 11 }}>{label}</b><textarea rows={5} style={{ width: '100%', fontSize: 11 }} value={cfg[k].join('\n')} onChange={e => setCfg({ ...cfg, [k]: e.target.value.split('\n').map(s => s.trim()).filter(Boolean) })} /></div>
+  return (
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)', zIndex: 3300, display: 'flex', alignItems: 'center', justifyContent: 'center' }} onClick={onClose}>
+      <div onClick={e => e.stopPropagation()} style={{ ...box, width: 620, maxHeight: '86vh', overflow: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center' }}><b>Relationship ranking configuration</b><button onClick={onClose} style={{ marginLeft: 'auto', border: 'none', background: 'none', cursor: 'pointer', color: 'var(--text)' }}>✕</button></div>
+        {!cfg ? <div>{msg || 'Loading…'}</div> : <>
+          <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Version {cfg.meta.version} · {cfg.meta.modified} · relationship_ranking_config.xlsx</div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+            <div><b style={{ fontSize: 11 }}>Relationship weights</b>{Object.keys(cfg.weights).map(k => <div key={k} style={{ display: 'flex', gap: 6, fontSize: 11 }}><span style={{ flex: 1 }}>{k}</span><input type="number" step="0.1" min="0" value={cfg.weights[k]} onChange={e => setIn('weights', k, e.target.value)} style={{ width: 70 }} /></div>)}</div>
+            <div><b style={{ fontSize: 11 }}>Parameters</b>{Object.keys(cfg.params).map(k => <div key={k} style={{ display: 'flex', gap: 6, fontSize: 11 }}><span style={{ flex: 1 }}>{k}</span><input type="number" step="0.1" min="0" value={cfg.params[k]} onChange={e => setIn('params', k, e.target.value)} style={{ width: 70 }} /></div>)}</div>
+            {list('col_excl', 'Excluded columns (inference)')}{list('tab_excl', 'Excluded tables')}
+          </div>
+          {msg && <div style={{ fontSize: 11 }}>{msg}</div>}
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <button className="btn btn-sm btn-primary" onClick={() => save()}>Save</button>
+            <button className="btn btn-sm" onClick={() => { if (confirm('Restore default ranking configuration?')) save({ weights: defs.weights, params: defs.params, col_excl: defs.col_excl, tab_excl: defs.tab_excl }) }}>Restore defaults</button>
+            <a className="btn btn-sm" href="/api/schema/ranking/export" download>Download .xlsx</a>
+            <label className="btn btn-sm" style={{ cursor: 'pointer' }}>Upload .xlsx<input type="file" accept=".xlsx" style={{ display: 'none' }} onChange={e => { upload(e.target.files[0]); e.target.value = '' }} /></label>
+          </div>
+        </>}
+      </div>
+    </div>
+  )
+}
