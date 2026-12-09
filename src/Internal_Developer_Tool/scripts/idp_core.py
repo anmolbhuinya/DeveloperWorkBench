@@ -21356,7 +21356,9 @@ done
     _sgd = str(Path(__file__).resolve().parent)
     if _sgd not in sys.path: sys.path.insert(0, _sgd)
     import schema_graph as _sg
-    _sg.register(app, _schema_graph_conn, str(Path(__file__).resolve().parent), str(LBD_ROOT / "Applications"))
+    _sg.register(app, _schema_graph_conn, str(Path(__file__).resolve().parent), str(LBD_ROOT / "Applications"),
+                 p6_logs=lambda _d: PROJECTS_HOME / "Local_Build_And_Deployment" / "Applications" / _d / "P6Spy" / "logs",
+                 p6_pull=lambda _a: _p6_pull(_a) if _a in _KNOWN_GENERIC_LOCAL_APPS else None, p6_roots=[PROJECTS_HOME])
 
     @app.route("/api/local-app/payor/db/search-tables", methods=["GET"])
     def api_local_payor_db_search_tables():
