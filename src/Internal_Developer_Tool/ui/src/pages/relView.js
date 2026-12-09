@@ -82,8 +82,7 @@ export function renderRelations(root, g, opts) {
       if (!dragMoved && Math.abs(dx) + Math.abs(dy) < 3) return
       if (!dragMoved) gdrag.ids.forEach(i => { if (els[i]) els[i].style.cursor = 'grabbing' })       // the hand only appears once a drag really starts
       dragMoved = true
-      const lim = gdrag.ids       // the selected table must stay inside the canvas; neighbours may go beyond it
-      const ddx = Math.max(dx, ...lim.map(i => -gdrag.o[i].x)), ddy = Math.max(dy, ...lim.map(i => -gdrag.o[i].y))
+      const ddx = dx, ddy = dy       // free in every direction: when it is let go beyond the top / left edge, the canvas grows to that side
       gdrag.ids.forEach(i => { P[i].x = gdrag.o[i].x + ddx; P[i].y = gdrag.o[i].y + ddy; if (els[i]) { els[i].style.left = P[i].x + 'px'; els[i].style.top = P[i].y + 'px' } })
       gdrag.dx = ddx; gdrag.dy = ddy
       drawEdges()
@@ -96,8 +95,17 @@ export function renderRelations(root, g, opts) {
         if (mode === 'schema') { gdrag.ids.forEach(i => { if (pos[i]) { pos[i] = { x: pos[i].x + gdrag.dx, y: pos[i].y + gdrag.dy } } }); pinned = new Set(gdrag.ids) }
         else gdrag.ids.forEach(i => { const d = drift[i] || { x: 0, y: 0 }; drift[i] = { x: d.x + gdrag.dx, y: d.y + gdrag.dy } })
         // enlarging / reducing afterwards happens where the group was dropped       // remembered, so the next relayout starts from here
+        let mnx = 1e9, mny = 1e9; Object.values(P).forEach(p => { mnx = Math.min(mnx, p.x); mny = Math.min(mny, p.y) })
+        const sx = mnx < 10 ? 10 - mnx : 0, sy = mny < 10 ? 10 - mny : 0       // dropped past the top / left edge: move everything right / down so that nothing is cut off
+        if (sx || sy) {
+          Object.keys(P).forEach(i => { P[i].x += sx; P[i].y += sy; if (els[i]) { els[i].style.left = P[i].x + 'px'; els[i].style.top = P[i].y + 'px' } })
+          if (mode === 'schema') Object.keys(pos).forEach(i => { pos[i] = { x: pos[i].x + sx, y: pos[i].y + sy } })
+          else Object.keys(P).forEach(i => { const d = drift[i] || { x: 0, y: 0 }; drift[i] = { x: d.x + sx, y: d.y + sy } })
+          drawEdges()
+        }
         let W = 0, H = 0; Object.values(P).forEach(p => { W = Math.max(W, p.x + p.w); H = Math.max(H, p.y + p.h) })
         dims = { W: W + 20, H: H + 20 }; svg.setAttribute('width', dims.W); svg.setAttribute('height', dims.H); stage.style.width = dims.W + 'px'; stage.style.height = dims.H + 'px'; setZoom(zoom)
+        if (sx || sy) { vp.scrollLeft += sx * zoom; vp.scrollTop += sy * zoom }          // the view stays where it was
         setTimeout(() => { dragMoved = false }, 0)
       }
       Object.values(els).forEach(el => { el.style.cursor = 'pointer' })
