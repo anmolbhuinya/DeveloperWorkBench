@@ -12,7 +12,7 @@ SHEETS = ["RelationshipWeights", "RankingParameters", "ColumnExclusions", "Table
 DEFAULTS = {
     "weights": {"FK": 1.0, "STRONG_INFERRED": 3.0, "WEAK_INFERRED": 6.0},
     "params": {"HOP_PENALTY": 0.5, "INFERRED_EDGE_PENALTY": 2.0, "MAX_PATHS": 5, "MAX_DEPTH": 10,
-               "TIMEOUT_SECONDS": 10, "MAX_TABLES_PER_INFERRED_COLUMN": 40, "MAX_SELECTED_TABLES": 12},
+               "TIMEOUT_SECONDS": 10, "MAX_TABLES_PER_INFERRED_COLUMN": 40, "MAX_SELECTED_TABLES": 12, "MAX_NEIGHBOURS": 30},
     "col_excl": ["CREATED_BY", "CREATED_DATE", "CREATED_ON", "CREATED_TS", "UPDATED_BY", "UPDATED_DATE", "UPDATED_ON", "UPDATED_TS",
                  "MODIFIED_BY", "MODIFIED_DATE", "LAST_UPDATED", "LAST_UPDATE_DATE", "UPDATE_TS", "CREATE_TS", "VERSION", "STATUS",
                  "STATUS_CODE", "ACTIVE_IND", "ACTIVE_FLAG", "DESCRIPTION", "NAME", "COMMENTS", "NOTES", "CODE", "TYPE", "ROW_VERSION"],
@@ -179,6 +179,8 @@ class SchemaGraph:
     """edges: list of dicts {id, a, b, type, acols, bcols, name}; a = child (holds the FK / the non-key side), b = parent."""
     def __init__(self, meta, cfg, built=None):
         self.nodes = sorted(meta.tables)
+        fkc = {(f[1], c) for f in meta.fks for c in f[3]}
+        self.cols = {t: {c: dt + (" PK" if c in meta.pks.get(t, ()) else "") + (" FK" if (t, c) in fkc else "") for c, dt in cs.items()} for t, cs in meta.cols.items()}
         self.edges, self.adj = [], {n: [] for n in self.nodes}
         self.built = built or _dt.datetime.now().isoformat(timespec="seconds")
         excl_t = set(cfg["tab_excl"])
@@ -350,9 +352,53 @@ def find(graph, tables, cfg, inferred=False, max_paths=None, depth=None, timeout
         for e in pth["edges"]: seen_e[e["id"]] = e
         for t in pth["tables"]:
             if t not in ns: ns.append(t)
-    res["nodes"] = [{"id": t, "schema": t.split(".")[0], "table": t.split(".", 1)[1], "level": 0 if t in terms else 1, "row": {}, "selected": t in terms} for t in ns]
     res["edges"] = list(seen_e.values())
+    res["nodes"], res["root"] = _view_nodes(graph, ns, res["edges"], terms[0], set(terms))
     return res
+
+
+def _view_nodes(graph, ns, edges, root, selected):
+    """Nodes for the table viewer: columns of each table, level = steps from the root (parents negative, children positive)."""
+    lvl, st = {root: 0}, [root]
+    while st:
+        u = st.pop(0)
+        for e in edges:
+            for a, b, d in ((e["from"], e["to"], -1), (e["to"], e["from"], 1)):
+                if a == u and b not in lvl: lvl[b] = lvl[u] + d; st.append(b)
+    out = []
+    for t in ns:
+        cs = graph.cols.get(t, {})
+        out.append({"id": t, "schema": t.split(".")[0], "table": t.split(".", 1)[1], "level": lvl.get(t, 0), "row": dict(cs), "cols": list(cs), "selected": t in selected})
+    return out, root
+
+
+def neighbours(graph, table, cfg, inferred=False, depth=1, limit=None):
+    """Tables within `depth` relationships of `table`, the cheapest (by the ranking config) first, capped at `limit`."""
+    table = table.upper()
+    if table not in graph.adj: raise ValueError("table not found in graph: " + table)
+    depth = max(1, min(int(depth or 1), 3)); limit = max(1, min(int(limit or cfg["params"].get("MAX_NEIGHBOURS", 30)), 200))
+    best, back, fr = {table: 0.0}, {}, [table]
+    for _ in range(depth):
+        nxt = []
+        for u in fr:
+            for e in graph.adj.get(u, ()):
+                if not inferred and e["type"] != "FK": continue
+                v = e["b"] if e["a"] == u else e["a"]
+                c = best[u] + graph.cost(e, cfg, inferred)
+                if v not in best or c < best[v] - 1e-9:
+                    if v not in best: nxt.append(v)
+                    best[v] = c; back[v] = (u, e)
+        fr = nxt
+    keep = sorted((t for t in best if t != table), key=lambda t: (best[t], t))[:limit]
+    ks, edges = set(keep) | {table}, {}
+    for t in keep:
+        while t != table:                                       # the chain back to the table keeps the diagram connected
+            u, e = back[t]; edges[e["id"]] = e; ks.add(u); t = u
+    ns = [table] + sorted(ks - {table}, key=lambda t: (best.get(t, 0), t))
+    for e in graph.edges:                                       # relationships between the shown tables
+        if e["a"] in ks and e["b"] in ks and (inferred or e["type"] == "FK"): edges[e["id"]] = e
+    nodes, root = _view_nodes(graph, ns, [_edge_out(e) for e in edges.values()], table, {table})
+    return {"nodes": nodes, "root": root, "edges": [_edge_out(e) for e in edges.values()], "total": len(best) - 1, "shown": len(keep), "status": "OK" if len(best) > 1 else "NO_CONNECTION"}
 
 
 # ---------------------------------------------------------------- cache + search
@@ -424,6 +470,14 @@ def register(app, get_conn, base_dir):
             r.update(ok=True, warning=warn, graph=g.stats)
             return jsonify(r)
         except ValueError as e: return err(e)
+        except Exception as e: return err(e)
+
+    @app.route("/api/schema/neighbours", methods=["GET"])
+    def api_schema_neighbours():
+        try:
+            (g, warn), cfg = graph()
+            r = neighbours(g, request.args.get("table", ""), cfg, request.args.get("inferred") == "1", request.args.get("depth"), request.args.get("limit"))
+            r.update(ok=True, warning=warn, graph=g.stats); return jsonify(r)
         except Exception as e: return err(e)
 
     @app.route("/api/schema/graph/stats", methods=["GET"])

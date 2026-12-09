@@ -6,10 +6,11 @@ const box = { border: '1px solid var(--border)', borderRadius: 6, padding: 8, ba
 const STATUS = { NO_CONNECTION: 'No relationship found between the selected tables.', TIMEOUT: 'Search timed out - partial results shown.', LIMIT_REACHED: 'Path limit reached - more paths exist.', PARTIAL: 'Only some of the tables are connected.' }
 const q = (extra) => (extra ? (extra.startsWith('&') ? extra : '&' + extra) : '')
 
-export default function SchemaFinder({ schema, extra = '', RelView, loadCols }) {
+export default function SchemaFinder({ schema, extra = '', RelView, loadCols, startTable = '' }) {
   const [sel, setSel] = useState([]), [text, setText] = useState(''), [sugg, setSugg] = useState([]), [hi, setHi] = useState(0)
   const [inf, setInf] = useState(false), [maxPaths, setMaxPaths] = useState(5), [depth, setDepth] = useState(10)
   const [res, setRes] = useState(null), [busy, setBusy] = useState(false), [err, setErr] = useState(''), [pi, setPi] = useState(-1)
+  const [nb, setNb] = useState(null), [nbDepth, setNbDepth] = useState(1)
   const [stats, setStats] = useState(null), [cfgOpen, setCfgOpen] = useState(false)
   const base = `schema=${encodeURIComponent(schema)}${q(extra)}`
   const tm = useRef(null)
@@ -22,6 +23,15 @@ export default function SchemaFinder({ schema, extra = '', RelView, loadCols }) 
     return () => clearTimeout(tm.current)
   }, [text, sel])
 
+  const neighbours = async (t, d = nbDepth) => {
+    setBusy(true); setErr(''); setRes(null); setNb(null); setPi(-1)
+    try {
+      const r = await fetch(`/api/schema/neighbours?${base}&table=${encodeURIComponent(t)}&depth=${d}${inf ? '&inferred=1' : ''}`).then(r => r.json())
+      if (r.ok) setNb(r); else setErr(r.error)
+    } catch (e) { setErr('Request failed') }
+    setBusy(false)
+  }
+  useEffect(() => { if (startTable) { setSel([startTable]); neighbours(startTable) } }, [startTable])
   const add = t => { if (t && !sel.includes(t)) setSel([...sel, t]); setText(''); setSugg([]) }
   const key = e => {
     if (e.key === 'ArrowDown') { e.preventDefault(); setHi(h => Math.min(h + 1, sugg.length - 1)) }
@@ -31,7 +41,7 @@ export default function SchemaFinder({ schema, extra = '', RelView, loadCols }) 
     else if (e.key === 'Backspace' && !text && sel.length) setSel(sel.slice(0, -1))
   }
   const find = async () => {
-    setBusy(true); setErr(''); setRes(null); setPi(-1)
+    setBusy(true); setErr(''); setRes(null); setNb(null); setPi(-1)
     try {
       const d = await fetch(`/api/schema/relationships/find?${base}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ schema, tables: sel, include_inferred: inf, max_paths: maxPaths, max_depth: depth }) }).then(r => r.json())
       if (d.ok) setRes(d); else setErr(d.error)
@@ -43,7 +53,7 @@ export default function SchemaFinder({ schema, extra = '', RelView, loadCols }) 
     const d = await fetch(`/api/schema/graph/refresh?${base}`, { method: 'POST' }).then(r => r.json()).catch(() => ({ error: 'Request failed' }))
     if (d.stats) setStats(d.stats); if (d.error) setErr(d.error)
   }
-  const shown = res && (pi >= 0 && res.paths[pi] && !res.approximate
+  const shown = nb || res && (pi >= 0 && res.paths[pi] && !res.approximate
     ? (() => { const p = res.paths[pi], ids = new Set(p.tables), eid = new Set(p.edges.map(e => e.id)); return { ...res, nodes: res.nodes.filter(n => ids.has(n.id)), edges: res.edges.filter(e => eid.has(e.id)) } })()
     : res)
   const copy = t => navigator.clipboard && navigator.clipboard.writeText(t)
@@ -53,7 +63,7 @@ export default function SchemaFinder({ schema, extra = '', RelView, loadCols }) 
       <div style={{ width: 380, display: 'flex', flexDirection: 'column', gap: 8, overflow: 'auto' }}>
         <div style={box}>
           <div style={{ position: 'relative', display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center', border: '1px solid var(--border)', borderRadius: 4, padding: 4 }}>
-            {sel.map(t => <span key={t} style={{ background: 'var(--accent-bg, #dbeafe)', borderRadius: 10, padding: '1px 4px 1px 8px', fontSize: 11 }}>{t}<button onClick={() => setSel(sel.filter(x => x !== t))} title="Remove" style={{ border: 'none', background: 'none', cursor: 'pointer', color: 'inherit' }}>✕</button></span>)}
+            {sel.map(t => <span key={t} style={{ background: '#e65100', color: '#fff', borderRadius: 10, padding: '1px 4px 1px 8px', fontSize: 11 }}>{t}<button onClick={() => setSel(sel.filter(x => x !== t))} title="Remove" style={{ border: 'none', background: 'none', cursor: 'pointer', color: '#fff' }}>✕</button></span>)}
             <input value={text} onChange={e => setText(e.target.value)} onKeyDown={key} placeholder={sel.length ? 'Add table…' : 'Type a table name (partial, any case)'} style={{ flex: 1, minWidth: 120, border: 'none', outline: 'none', background: 'transparent', color: 'var(--text)', fontSize: 12 }} />
             {sugg.length > 0 && <div style={{ position: 'absolute', top: '100%', left: 0, right: 0, zIndex: 5, ...box, maxHeight: 200, overflow: 'auto', padding: 2 }}>
               {sugg.map((t, i) => <div key={t} onMouseDown={() => add(t)} onMouseEnter={() => setHi(i)} style={{ padding: '2px 6px', fontSize: 12, cursor: 'pointer', background: i === hi ? 'var(--border)' : 'none' }}>{t}</div>)}
@@ -61,7 +71,9 @@ export default function SchemaFinder({ schema, extra = '', RelView, loadCols }) 
           </div>
           <div style={{ display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap', alignItems: 'center', fontSize: 11 }}>
             <button className="btn btn-sm btn-primary" disabled={sel.length < 2 || busy} onClick={find} title={sel.length < 2 ? 'Select at least two tables' : ''}>{busy ? 'Searching…' : 'Find Relationships'}</button>
-            <button className="btn btn-sm" disabled={!sel.length} onClick={() => { setSel([]); setRes(null); setErr('') }}>Clear All</button>
+            <button className="btn btn-sm" disabled={!sel.length} onClick={() => { setSel([]); setRes(null); setNb(null); setErr('') }}>Clear All</button>
+            <button className="btn btn-sm" disabled={!sel.length || busy} onClick={() => neighbours(sel[sel.length - 1])} title="Neighbours of the last selected table, ranked with the same configuration">Find neighbour tables</button>
+            <span>Steps <select value={nbDepth} onChange={e => setNbDepth(+e.target.value)}>{[1, 2, 3].map(n => <option key={n}>{n}</option>)}</select></span>
             <label style={{ cursor: 'pointer' }}><input type="checkbox" checked={inf} onChange={e => setInf(e.target.checked)} /> Include inferred</label>
             <span>Paths <select value={maxPaths} onChange={e => setMaxPaths(+e.target.value)}>{[1, 3, 5, 10, 20].map(n => <option key={n}>{n}</option>)}</select></span>
             <span>Depth <select value={depth} onChange={e => setDepth(+e.target.value)}>{[2, 4, 6, 8, 10, 15, 20].map(n => <option key={n}>{n}</option>)}</select></span>
@@ -69,6 +81,7 @@ export default function SchemaFinder({ schema, extra = '', RelView, loadCols }) 
           {stats && <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 6 }}>Graph: {stats.tables} tables, {stats.fk_edges} FK, {stats.inferred_edges} inferred, {stats.components} groups · built {stats.built.replace('T', ' ')} <button className="btn btn-sm" onClick={refresh}>Refresh</button> <button className="btn btn-sm" onClick={() => setCfgOpen(true)}>Ranking config</button></div>}
         </div>
         {err && <div style={{ color: 'var(--red, #c00)', fontSize: 12 }}>{err}</div>}
+        {nb && <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{nb.status === 'NO_CONNECTION' ? 'This table has no relationships' + (inf ? '.' : ' - try including inferred.') : `Showing the ${nb.shown} closest of ${nb.total} related table(s), ranked by the ranking configuration.`}</div>}
         {res && <div style={{ fontSize: 12 }}>
           {(res.message || STATUS[res.status]) && res.status !== 'OK' && <div style={{ color: 'var(--text-muted)', marginBottom: 4 }}>{res.message || STATUS[res.status]}{res.status === 'TIMEOUT' && ' ' + STATUS.TIMEOUT}</div>}
           {res.warning && <div style={{ color: 'var(--text-muted)' }}>{res.warning}</div>}
@@ -83,7 +96,7 @@ export default function SchemaFinder({ schema, extra = '', RelView, loadCols }) 
         </div>}
       </div>
       <div style={{ flex: 1, minWidth: 0, ...box, padding: 0 }}>
-        {shown && shown.nodes && shown.nodes.length ? <RelView key={pi + ':' + (res && res.paths.length) + ':' + sel.join(',')} g={{ ...shown, root: '' }} mode="schema" loadCols={loadCols} markSelected alwaysLabels /> : <div style={{ padding: 20, color: 'var(--text-muted)', fontSize: 12 }}>Select two or more tables and click Find Relationships. Only the selected and connecting tables are drawn.</div>}
+        {shown && shown.nodes && shown.nodes.length ? <RelView key={pi + ':' + (res ? res.paths.length : nb ? 'n' + nb.shown : '') + ':' + sel.join(',')} g={shown} mode="table" markSelected /> : <div style={{ padding: 20, color: 'var(--text-muted)', fontSize: 12 }}>Select two or more tables and click Find Relationships. Only the selected and connecting tables are drawn.</div>}
       </div>
       {cfgOpen && <RankingConfig onClose={() => setCfgOpen(false)} onSaved={refresh} />}
     </div>
