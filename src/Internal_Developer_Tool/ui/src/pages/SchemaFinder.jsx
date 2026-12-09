@@ -52,6 +52,8 @@ export default function SchemaFinder({ schema, extra = '', RelView, loadCols, st
     setErr('')
     const d = await fetch(`/api/schema/graph/refresh?${base}`, { method: 'POST' }).then(r => r.json()).catch(() => ({ error: 'Request failed' }))
     if (d.stats) setStats(d.stats); if (d.error) setErr(d.error)
+    if (d.error) return
+    if (res) find(); else if (nb && sel.length) neighbours(sel[0])          // the shown result is worked out again with the new configuration / graph
   }
   const shown = nb || res && (pi >= 0 && res.paths[pi] && !res.approximate
     ? (() => { const p = res.paths[pi], ids = new Set(p.tables), eid = new Set(p.edges.map(e => e.id)); return { ...res, nodes: res.nodes.filter(n => ids.has(n.id)), edges: res.edges.filter(e => eid.has(e.id)) } })()
@@ -78,9 +80,9 @@ export default function SchemaFinder({ schema, extra = '', RelView, loadCols, st
           <div style={{ display: 'flex', gap: 6, marginTop: 8, alignItems: 'center' }}>
             <button className="btn btn-sm btn-primary" disabled={sel.length !== 1 || busy} onClick={() => neighbours(sel[0])} title={sel.length !== 1 ? 'Select exactly one table' : 'Neighbours ranked with the ranking configuration'}>Find Neighbours</button>
             <button className="btn btn-sm btn-primary" disabled={sel.length < 2 || busy} onClick={find} title={sel.length < 2 ? 'Select at least two tables' : ''}>{busy ? 'Searching…' : 'Find Relationships'}</button>
-            <button className="btn btn-sm" disabled={!sel.length} onClick={() => { setSel([]); setRes(null); setNb(null); setErr('') }}>Clear</button>
           </div>
           {stats && <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 6 }}>Graph: {stats.tables} tables, {stats.fk_edges} FK, {stats.inferred_edges} inferred, {stats.components} groups · built {stats.built.replace('T', ' ')} <button className="btn btn-sm" onClick={refresh}>Refresh</button></div>}
+          <div style={{ marginTop: 6 }}><button className="btn btn-sm" disabled={!sel.length} onClick={() => { setSel([]); setRes(null); setNb(null); setErr('') }}>Clear</button></div>
         </div>
         {err && <div style={{ color: 'var(--red, #c00)', fontSize: 12 }}>{err}</div>}
         {nb && <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{nb.status === 'NO_CONNECTION' ? 'This table has no relationships' + (inf ? '.' : ' - try including inferred.') : `Steps: ${nb.steps} · showing the ${nb.shown} closest of ${nb.total} related table(s), ranked by the ranking configuration.`}</div>}
