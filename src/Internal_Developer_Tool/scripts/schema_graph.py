@@ -389,7 +389,9 @@ def neighbours(graph, table, cfg, inferred=False, depth=1, limit=None):
                     if v not in best: nxt.append(v)
                     best[v] = c; back[v] = (u, e); hop[v] = hop[u] + 1
         fr = nxt
-    keep = sorted((t for t in best if t != table), key=lambda t: (best[t], t))[:limit]
+    keep = []                                                   # the limit applies to each step, so a deeper step is never crowded out by the nearer ones
+    for h in range(1, depth + 1):
+        keep += sorted((t for t in best if hop[t] == h), key=lambda t: (best[t], t))[:limit]
     ks, edges = set(keep) | {table}, {}
     for t in keep:
         while t != table:                                       # the chain back to the table keeps the diagram connected
