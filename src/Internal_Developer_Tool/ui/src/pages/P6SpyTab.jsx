@@ -175,22 +175,23 @@ export default function P6SpyTab({ appName }) {
         </div>
       ) : (
         <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
-          <div style={{ flex: 1, maxHeight: 480, overflow: 'auto', border: '1px solid var(--border)', borderRadius: 4 }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+          <div style={{ flex: '3 1 0', minWidth: 0, maxHeight: 480, overflow: 'auto', border: '1px solid var(--border)', borderRadius: 4 }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed' }}>
+              <colgroup><col style={{ width: 160 }} /><col style={{ width: 44 }} /><col style={{ width: 84 }} /><col /></colgroup>
               <thead><tr><th style={th}>Time</th><th style={th}>ms</th><th style={th}>Category</th><th style={th}>SQL (bind values applied)</th></tr></thead>
               <tbody>
                 {shown.slice(0, 500).map((r, i) => (
                   <tr key={i} onClick={() => setSel(i)} style={{ cursor: 'pointer', background: sel === i ? 'rgba(59,130,246,0.12)' : 'transparent' }}>
-                    <td style={{ ...td, whiteSpace: 'nowrap' }}>{r.time}</td>
+                    <td style={{ ...td, whiteSpace: 'nowrap', ...mono }}>{r.time}</td>
                     <td style={td}>{r.ms}</td>
                     <td style={td}>{r.category}</td>
-                    <td style={{ ...td, ...mono, wordBreak: 'break-word' }}>{r.sql.length > 160 ? r.sql.slice(0, 160) + '…' : r.sql}</td>
+                    <td style={{ ...td, ...mono, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={r.sql}>{r.sql}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-          <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ flex: '2 1 0', minWidth: 0 }}>
             {!cur ? <div style={{ fontSize: 12, color: 'var(--text-muted)', padding: 12 }}>Click a statement to see it in full.</div> : (
               <div className="card" style={{ padding: 10 }}>
                 <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 6 }}>{cur.time} · {cur.ms} ms · {cur.category} · connection {cur.conn}</div>

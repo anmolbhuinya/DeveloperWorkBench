@@ -86,7 +86,7 @@ export default function SchemaFinder({ schema, extra = '', RelView, loadCols, st
             <button className="btn btn-sm btn-primary" disabled={sel.length < 2 || busy} onClick={find} title={sel.length < 2 ? 'Select at least two tables' : ''}>{busy ? 'Searching…' : 'Find Relationships'}</button>
             <button className="btn btn-sm" disabled={sel.length !== 2} onClick={() => setCmp([sel[0], sel[1]])} title="Compare every candidate column mapping between exactly two tables">Compare Candidates</button>
           </div>
-          {stats && <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 6 }}>Graph: {stats.tables} tables, {stats.fk_edges} FK, {stats.inferred_edges} inferred, {stats.components} groups · built {stats.built.replace('T', ' ')} <button className="btn btn-sm" disabled={refreshing || busy} onClick={refresh}>{refreshing ? '⟳ Refreshing…' : 'Refresh'}</button>{refreshing && <span> rebuilding the relationship graph from the database - this can take a minute</span>} <button className="btn btn-sm" disabled={!sel.length} onClick={() => { setSel([]); setRes(null); setNb(null); setErr('') }}>Clear</button></div>}
+          {stats && <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 6 }}>Graph: {stats.tables} tables, {stats.fk_edges} FK, {stats.inferred_edges} inferred, {stats.observed_edges || 0} SQL-observed, {stats.components} groups · built {stats.built.replace('T', ' ')} <button className="btn btn-sm" disabled={refreshing || busy} onClick={refresh}>{refreshing ? '⟳ Refreshing…' : 'Refresh'}</button>{refreshing && <span> rebuilding the relationship graph from the database - this can take a minute</span>} <button className="btn btn-sm" disabled={!sel.length} onClick={() => { setSel([]); setRes(null); setNb(null); setErr('') }}>Clear</button></div>}
           {!stats && <div style={{ marginTop: 6 }}><button className="btn btn-sm" disabled={!sel.length} onClick={() => { setSel([]); setRes(null); setNb(null); setErr('') }}>Clear</button></div>}
         </div>
         {err && <div style={{ color: 'var(--red, #c00)', fontSize: 12 }}>{err}</div>}
@@ -129,6 +129,11 @@ function EdgeInfo({ e, onClose, onCompare }) {
       <div style={small}>Cardinality (parent → child): <b>{e.type !== 'FK' && e.cardinality_basis === 'INFERRED_METADATA' ? 'Likely ' : ''}{e.cardinality || 'UNKNOWN'}</b> <span style={{ color: 'var(--text-muted)' }}>({(e.cardinality_basis || 'UNKNOWN').toLowerCase().replace('_', ' ')})</span>{e.observed_cardinality && <> · observed in data{v && v.sampled ? ' (sample)' : ''}: <b>{e.observed_cardinality}</b></>}</div>
       {e.datatype_class && <div style={small}>Datatypes: <b>{e.datatype_class}</b>{(e.conv || []).filter(Boolean).length > 0 && <> · conversion {e.conv.filter(Boolean).map(c => c.strategy + ' (' + c.side + ')').join(', ')}</>}{e.requires_validation && ' · needs data validation'}</div>}
       {onCompare && <button className="btn btn-sm" onClick={onCompare}>Compare candidates</button>}
+      {e.observed && <div style={{ ...small, borderTop: '1px dashed var(--border)', paddingTop: 3 }}><b>P6Spy evidence</b> ({e.type === 'SQL_OBSERVED' ? 'SQL-observed relationship' : 'also observed in application SQL'})
+        <div>Source: {e.observed.source} · validation: {e.observed.validation}{e.observed.join_types && e.observed.join_types.length ? ' · ' + e.observed.join_types.join(', ') + ' join' : ''}</div>
+        <div>First observed: {e.observed.first_seen || '-'} · last observed: {e.observed.last_seen || '-'}</div>
+        <div>Executions: {e.observed.exec_count} · distinct SQL patterns: {e.observed.patterns}</div>
+        {e.obs_tpl && [...(e.obs_tpl.child || []), ...(e.obs_tpl.parent || [])].some(t => t !== '{}') && <div>Conversion kept from the SQL: <code>{e.join}</code></div>}</div>}
       {e.ambiguous_direction && <div style={{ ...small, color: 'var(--text-muted)' }}>Direction is a guess: neither column is a key.</div>}
       <div style={small}><b>Evidence</b></div>
       {ev.map((x, i) => <div key={i} style={{ marginLeft: 8 }}>{x.score != null ? (x.score >= 0 ? '+' : '') + x.score : '•'} {x.note || x.type}</div>)}
@@ -222,6 +227,63 @@ function ListEditor({ items, onChange, label, hint }) {
   )
 }
 
+function P6Panel({ cfg, setCfg, qs, onGraphChanged }) {
+  const [st, setSt] = useState(null), [msg, setMsg] = useState(''), [busy, setBusy] = useState(false)
+  const s = cfg.p6spy || { auto: false, log_dir: '', pattern: 'spy.log', interval: 60, include: true }
+  const set = (k, v) => setCfg({ ...cfg, p6spy: { ...s, [k]: v } })
+  const load = () => fetch('/api/schema/p6spy/status?' + qs).then(r => r.json()).then(d => { if (d.ok) setSt(d); else setMsg(d.error) }).catch(() => {})
+  const running = st && st.ingestion.status === 'RUNNING'
+  useEffect(() => { load() }, [])
+  useEffect(() => { const t = setInterval(load, running ? 1000 : 8000); return () => clearInterval(t) }, [running])
+  const scan = async () => {
+    setBusy(true); setMsg('')
+    const d = await fetch('/api/schema/p6spy/scan?' + qs, { method: 'POST' }).then(r => r.json()).catch(() => ({ error: 'Request failed' }))
+    if (!d.ok) setMsg(d.error); await load(); setBusy(false)
+  }
+  const wasRunning = useRef(false)
+  useEffect(() => { if (wasRunning.current && !running) onGraphChanged && onGraphChanged(); wasRunning.current = !!running }, [running])
+  const clear = async () => {
+    if (!confirm('Clear SQL Evidence?\n\nThis action permanently removes persisted P6Spy relationship evidence.\n\nOracle foreign keys, confirmed relationships, and other inferred relationships will remain unchanged.')) return
+    setBusy(true); setMsg('')
+    const d = await fetch('/api/schema/p6spy/clear?' + qs, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: true }) }).then(r => r.json()).catch(() => ({ error: 'Request failed' }))
+    if (!d.ok) setMsg(d.error); else { setMsg('SQL evidence cleared'); setSt(d); onGraphChanged && onGraphChanged() }
+    setBusy(false)
+  }
+  const row = (k, v) => <div style={{ display: 'flex', gap: 8, fontSize: 11 }}><span style={{ width: 210, color: 'var(--text-muted)' }}>{k}</span><span style={{ flex: 1, wordBreak: 'break-word' }}>{v}</span></div>
+  const t = st ? st.totals : {}, ing = st ? st.ingestion : {}, r = ing.result
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <b style={{ fontSize: 11 }}>P6Spy Ingestion Status</b>
+      <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>SQL statements captured by P6Spy are parsed (JOIN predicates only, SQL is never executed, no parameter values are stored) and added to the graph as SQL_OBSERVED relationships. Relationships are kept in SQLite and stay available when the log is deleted.</div>
+      <div style={{ ...box, display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <label style={{ fontSize: 11 }}><input type="checkbox" checked={!!s.auto} onChange={e => set('auto', e.target.checked)} /> Automatic Monitoring <span style={{ color: 'var(--text-muted)' }}>(default OFF; saved with the Save button below)</span></label>
+        <label style={{ fontSize: 11 }}>Log directory <input style={{ width: '70%', fontSize: 11 }} value={s.log_dir} placeholder={st ? st.log.dir : ''} onChange={e => set('log_dir', e.target.value)} /> <span style={{ color: 'var(--text-muted)' }}>(empty = the application's P6Spy logs folder)</span></label>
+        <label style={{ fontSize: 11 }}>Log filename / pattern <input style={{ width: 160, fontSize: 11 }} value={s.pattern} onChange={e => set('pattern', e.target.value)} /> &nbsp; Scan interval <input type="number" min="5" style={{ width: 70, fontSize: 11 }} value={s.interval} onChange={e => set('interval', e.target.value)} /> seconds</label>
+        <label style={{ fontSize: 11 }}><input type="checkbox" checked={!!s.include} onChange={e => set('include', e.target.checked)} /> Include SQL-Observed Relationships in pathfinding</label>
+      </div>
+      {!st ? <div style={{ fontSize: 11 }}>Loading…</div> : <div style={{ ...box, display: 'flex', flexDirection: 'column', gap: 2 }}>
+        {row('Log directory', st.log.dir)}{row('Log pattern', st.log.pattern + (st.log.files.length ? ' (' + st.log.files.map(f => f.name + ' ' + (f.size / 1048576).toFixed(1) + ' MB').join(', ') + ')' : ''))}
+        {st.log.warning && <div style={{ fontSize: 11, color: '#b45309' }}>⚠ {st.log.warning}{t.relationships > 0 ? ' - the relationships found earlier are still available.' : ''}</div>}
+        {row('Monitoring status', st.monitoring.text)}
+        {row('Ingestion status', running ? <span><span className="spinner" style={{ width: 10, height: 10, borderWidth: 1.5 }} /> {ing.phase || 'Running'}{ing.progress && ing.progress.statements ? ' - ' + ing.progress.statements.toLocaleString() + ' statements' : ''}</span> : ing.status === 'ERROR' ? <span style={{ color: 'var(--danger, #c62828)' }}>Error: {ing.message}</span> : ing.status === 'CANCELLED' ? 'Cancelled' : 'Idle')}
+        {row('Last successful scan', t.last_ok ? t.last_ok.replace('T', ' ') : 'Not yet scanned')}
+        {row('Last processed offset', (t.offset || 0).toLocaleString() + ' bytes')}
+        {row('SQL statements processed', (t.statements || 0).toLocaleString())}
+        {row('Unique SQL patterns', (t.patterns || 0).toLocaleString())}
+        {row('SQL relationships discovered', (t.relationships || 0).toLocaleString() + (st.sync ? ` (${st.sync.validated || 0} validated against Oracle metadata, ${(st.sync.unresolved_table || 0) + (st.sync.unresolved_column || 0)} unresolved; ${st.sync.observed_edges || 0} graph edge(s), ${st.sync.observed_attached || 0} on existing FK/confirmed edges)` : ''))}
+        {row('Parse failures', (t.failures || 0).toLocaleString() + (t.diagnostics ? ` (+ ${t.diagnostics} unsupported / ambiguous predicate notes)` : ''))}
+        {r && ing.mode && row('Last scan', `${ing.mode}: ${r.statements.toLocaleString()} statements, ${r.new_patterns} new patterns, ${r.relationships_new} new / ${r.relationships_updated} updated relationships, ${r.parse_failures} failures, ${(r.duration_ms / 1000).toFixed(1)} s`)}
+        {r && r.warnings && r.warnings.length > 0 && <div style={{ fontSize: 11, color: '#b45309' }}>⚠ {r.warnings.join('; ')}</div>}
+      </div>}
+      {msg && <div style={{ fontSize: 11, color: 'var(--danger, #c62828)' }}>{msg}</div>}
+      <div style={{ display: 'flex', gap: 6 }}>
+        <button className="btn btn-sm btn-primary" disabled={busy || running} onClick={scan}>{running ? '⟳ Scanning…' : 'Scan Now'}</button>
+        <button className="btn btn-sm btn-danger" disabled={busy || running} onClick={clear}>Clear SQL Evidence</button>
+      </div>
+    </div>
+  )
+}
+
 function NamingRules({ cfg, setCfg }) {
   const rules = cfg.naming || [], set = (i, k, v) => setCfg({ ...cfg, naming: rules.map((r, j) => j === i ? { ...r, [k]: v } : r) })
   const cell = { fontSize: 11, width: '100%' }
@@ -263,6 +325,7 @@ const TABS = [
   { id: 'inf', label: 'Inference scoring', keys: ['inf_weights'], sheet: 'InferenceWeights' },
   { id: 'conv', label: 'Datatype conversion rules', keys: ['conv_rules'], sheet: 'DatatypeConversionRules' },
   { id: 'naming', label: 'Column naming rules', keys: ['naming'], sheet: 'ColumnNamingRules' },
+  { id: 'p6', label: 'P6Spy ingestion', keys: ['p6spy'], sheet: 'P6SpyIngestion' },
   { id: 'rels', label: 'Confirmed / rejected', keys: ['confirmed', 'rejected'], sheet: 'ConfirmedRelationships, RejectedRelationships' },
 ]
 
@@ -282,7 +345,7 @@ export function RankingConfig({ onClose, onSaved, qs = '' }) {
   const saveTab = t => put(Object.fromEntries(t.keys.map(k => [k, cfg[k]])), t.keys)
   const restore = () => {
     if (!confirm('Restore ALL ranking configuration tabs to the defaults?\nConfirmed and rejected relationships are kept.')) return
-    const keys = ['weights', 'params', 'col_excl', 'tab_excl', 'naming', 'inf_weights', 'conv_rules']
+    const keys = ['weights', 'params', 'col_excl', 'tab_excl', 'naming', 'inf_weights', 'conv_rules', 'p6spy']
     put(Object.fromEntries(keys.map(k => [k, defs[k]])), keys)
   }
   const num = (sec, k) => <div key={k} style={{ display: 'flex', gap: 6, fontSize: 11 }}><span style={{ flex: 1 }}>{k}</span><input type="number" step="0.1" min="0" value={cfg[sec][k]} onChange={e => setCfg({ ...cfg, [sec]: { ...cfg[sec], [k]: e.target.value } })} style={{ width: 90 }} /></div>
@@ -305,6 +368,7 @@ export function RankingConfig({ onClose, onSaved, qs = '' }) {
             {tab === 'inf' && <InferenceWeights cfg={cfg} setCfg={setCfg} />}
             {tab === 'conv' && <ConversionRules cfg={cfg} setCfg={setCfg} />}
             {tab === 'naming' && <NamingRules cfg={cfg} setCfg={setCfg} />}
+            {tab === 'p6' && <P6Panel cfg={cfg} setCfg={setCfg} qs={qs} onGraphChanged={onSaved} />}
             {tab === 'rels' && <RelationshipLists cfg={cfg} setCfg={setCfg} />}
           </div>
           {msg && <div style={{ fontSize: 11, flexShrink: 0 }}>{msg}</div>}

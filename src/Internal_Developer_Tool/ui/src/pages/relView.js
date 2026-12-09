@@ -302,7 +302,8 @@ export function renderRelations(root, g, opts) {
       const touch = sel && (e.from === sel || e.to === sel)
       const dim = sel && !touch
       const inf = e.kind === 'inferred'                                       // same column name, no foreign key: dashed
-      const p = s('path', { d: geo.d, fill: 'none', stroke: touch ? '#f59e0b' : inf ? '#8e24aa' : e.kind === 'confirmed' ? '#2e7d32' : '#78909c', 'stroke-width': touch ? 2 : e.kind === 'confirmed' ? 1.8 : 1, 'stroke-opacity': dim ? 0.18 : 0.85, 'marker-end': touch ? 'url(#rh)' : 'url(#ra)' }, eg)
+      const p = s('path', { d: geo.d, fill: 'none', stroke: touch ? '#f59e0b' : inf ? '#8e24aa' : e.kind === 'confirmed' ? '#2e7d32' : e.kind === 'observed' ? '#00897b' : '#78909c', 'stroke-width': touch ? 2 : e.kind === 'confirmed' ? 1.8 : e.kind === 'observed' ? 1.6 : 1, 'stroke-opacity': dim ? 0.18 : 0.85, 'marker-end': touch ? 'url(#rh)' : 'url(#ra)' }, eg)
+      if (e.kind === 'observed') p.setAttribute('stroke-dasharray', '8 3 2 3')                       // SQL-observed (P6Spy): dash-dot, teal
       if (inf) p.setAttribute('stroke-dasharray', e.type === 'WEAK_INFERRED' ? '2 4' : '6 4')          // strong inferred: dashed, weak: dotted
       if (opts.onEdgeClick) { const hit = s('path', { d: geo.d, fill: 'none', stroke: 'transparent', 'stroke-width': 12 }, eg); hit.style.cursor = 'pointer'; hit.style.pointerEvents = 'stroke'; hit.addEventListener('click', ev => { ev.stopPropagation(); opts.onEdgeClick(e) }) }
       s('title', {}, p).textContent = e.label

@@ -4,14 +4,15 @@ Metadata only (ALL_TABLES / ALL_CONSTRAINTS / ALL_CONS_COLUMNS / ALL_TAB_COLUMNS
 persisted in the database. The graph is a small pure-Python structure (no networkx needed); Oracle access is isolated in
 `load_oracle_metadata`, so another database only needs its own loader that returns the same `Meta`.
 """
-import os, re, time, heapq, threading, shutil, datetime as _dt
+import os, re, json, time, heapq, threading, shutil, datetime as _dt
 from pathlib import Path
 import schema_inference as inf
+import p6spy_relations as p6
 
 CONFIG_NAME = "relationship_ranking_config.xlsx"
 SHEETS = ["RelationshipWeights", "RankingParameters", "ColumnExclusions", "TableExclusions", "ConfigurationMetadata"]
 DEFAULTS = {
-    "weights": {"FK": 1.0, "CONFIRMED": 1.5, "VALIDATED_INFERRED": 2.0, "STRONG_INFERRED": 3.0, "WEAK_INFERRED": 6.0},
+    "weights": {"FK": 1.0, "CONFIRMED": 1.5, "SQL_OBSERVED": 1.75, "VALIDATED_INFERRED": 2.0, "STRONG_INFERRED": 3.0, "WEAK_INFERRED": 6.0},
     "params": {"HOP_PENALTY": 0.5, "INFERRED_EDGE_PENALTY": 2.0, "MAX_PATHS": 5, "MAX_DEPTH": 10,
                "TIMEOUT_SECONDS": 10, "MAX_TABLES_PER_INFERRED_COLUMN": 40, "MAX_SELECTED_TABLES": 12, "MAX_NEIGHBOURS": 30, **inf.DEFAULT_PARAMS},
     "col_excl": ["CREATED_BY", "CREATED_DATE", "CREATED_ON", "CREATED_TS", "UPDATED_BY", "UPDATED_DATE", "UPDATED_ON", "UPDATED_TS",
@@ -23,6 +24,7 @@ DEFAULTS = {
     "conv_rules": inf.DEFAULT_CONV,
     "confirmed": [],
     "rejected": [],
+    "p6spy": dict(p6.DEFAULT_SETTINGS),
 }
 INFERRED_TYPES = ("STRONG_INFERRED", "WEAK_INFERRED", "VALIDATED_INFERRED")
 EVIDENCE_TYPES = [e["type"] for e in inf.DEFAULT_EVIDENCE]
@@ -97,6 +99,11 @@ def _write_cfg(path, cfg, version, who="DWB"):
     for r in cfg.get("rejected", []):
         ps, pt = r["parent"].split(".", 1); cs, ct = r["child"].split(".", 1)
         ws.append([r["id"], ps, pt, ";".join(r["pcols"]), cs, ct, ";".join(r["ccols"]), r["by"], r["at"], r["reason"]])
+    ws = wb.create_sheet("P6SpyIngestion"); ws.append(["Setting", "Value", "Description"])
+    p6c = p6.clean_settings(cfg.get("p6spy"))
+    for k, v, d in (("AutomaticMonitoring", "TRUE" if p6c["auto"] else "FALSE", "Scan the P6Spy log in the background (default FALSE)"), ("LogDirectory", p6c["log_dir"], "Empty = the application's P6Spy logs folder"),
+                    ("LogPattern", p6c["pattern"], "File name or wildcard, e.g. spy.log or spy.log*"), ("ScanIntervalSeconds", p6c["interval"], "Seconds between automatic scans"),
+                    ("IncludeSqlObserved", "TRUE" if p6c["include"] else "FALSE", "Use SQL_OBSERVED relationships in pathfinding")): ws.append([k, v, d])
     ws = wb.create_sheet(SHEETS[4]); ws.append(["Key", "Value"])
     ws.append(["Version", version]); ws.append(["LastModified", _dt.datetime.now().isoformat(timespec="seconds")]); ws.append(["ModifiedBy", who])
     tmp = str(path) + ".tmp"
@@ -127,6 +134,12 @@ def _read_cfg(path):
             if v < 0: raise ValueError("negative parameter " + k)
         cfg["naming"], cfg["inf_weights"] = _read_inference_sheets(wb)
         cfg["conv_rules"], cfg["confirmed"], cfg["rejected"] = _read_extra_sheets(wb)
+        cfg["p6spy"] = dict(p6.DEFAULT_SETTINGS)
+        if "P6SpyIngestion" in wb.sheetnames:                                     # optional sheet: workbooks written by an earlier version still load
+            kv = {str(r[0]).strip(): r[1] for r in wb["P6SpyIngestion"].iter_rows(min_row=2, values_only=True) if r and r[0]}
+            try: cfg["p6spy"] = p6.clean_settings({"auto": kv.get("AutomaticMonitoring", False), "log_dir": kv.get("LogDirectory") or "", "pattern": kv.get("LogPattern") or "spy.log",
+                                                   "interval": kv.get("ScanIntervalSeconds", 60), "include": kv.get("IncludeSqlObserved", True)})
+            except ValueError: pass
         cfg["meta"] = {"version": int(float(meta.get("Version", 1) or 1)), "modified": str(meta.get("LastModified", "")), "by": str(meta.get("ModifiedBy", ""))}
         return cfg
     finally:
@@ -211,7 +224,7 @@ def copy_list(rows): return [dict(r) for r in rows]
 
 def _copy_defaults():
     return {"weights": dict(DEFAULTS["weights"]), "params": dict(DEFAULTS["params"]), "col_excl": list(DEFAULTS["col_excl"]), "tab_excl": list(DEFAULTS["tab_excl"]),
-            "naming": copy_list(DEFAULTS["naming"]), "inf_weights": copy_list(DEFAULTS["inf_weights"]), "conv_rules": copy_list(DEFAULTS["conv_rules"]), "confirmed": [], "rejected": []}
+            "naming": copy_list(DEFAULTS["naming"]), "inf_weights": copy_list(DEFAULTS["inf_weights"]), "conv_rules": copy_list(DEFAULTS["conv_rules"]), "confirmed": [], "rejected": [], "p6spy": dict(p6.DEFAULT_SETTINGS)}
 
 
 def load_config(base):
@@ -238,7 +251,7 @@ def save_config(base, cfg, who="DWB"):
     p = cfg_path(base)
     clean = {"weights": {}, "params": {}, "col_excl": [], "tab_excl": []}
     cur0 = load_config(base) if p.exists() else _copy_defaults()                             # a tab saves only its own section: the others keep their current values
-    cfg = dict({k: cur0[k] for k in ("weights", "params", "col_excl", "tab_excl")}, **cfg)
+    cfg = dict({k: cur0[k] for k in ("weights", "params", "col_excl", "tab_excl", "p6spy")}, **cfg)
     for k, v in (cfg.get("weights") or {}).items(): clean["weights"][str(k).strip().upper()] = _num(v, k)
     for k, v in (cfg.get("params") or {}).items(): clean["params"][str(k).strip().upper()] = _num(v, k)
     for k in DEFAULTS["weights"]: clean["weights"].setdefault(k, DEFAULTS["weights"][k])
@@ -254,6 +267,7 @@ def save_config(base, cfg, who="DWB"):
         if k not in ev: raise ValueError("unknown evidence type: %s" % k)
         ev[k].update(score=_score(r.get("score", 0), k), enabled=_truthy(r.get("enabled", True)), description=str(r.get("description", ev[k]["description"]))[:200])
     clean["inf_weights"] = [ev[t] for t in EVIDENCE_TYPES]
+    clean["p6spy"] = p6.clean_settings(cfg.get("p6spy"))
     clean["conv_rules"], errs = inf.validate_conv_rules(cfg["conv_rules"] if "conv_rules" in cfg else cur["conv_rules"])
     if errs: raise ValueError("Datatype conversion rules: " + "; ".join(errs))
     for kind in ("confirmed", "rejected"):                                                   # managed through confirm_relationship / reject_relationship; a plain config save keeps them
@@ -356,6 +370,7 @@ class SchemaGraph:
         self.meta_keys = meta.keys
         rules = cfg.get("naming", [])
         self.meta = meta
+        self.rules = rules; self.obs_rev = None; self.obs_stats = None; self._obs_lock = threading.RLock(); self._obs_attached, self._obs_nodes = [], set()
         self.validation = {}                                       # data profiles by relationship id (dropped whenever the graph is rebuilt)
         fk_maps = set()
         for name, a, b, ac, bc in meta.fks:
@@ -426,8 +441,7 @@ class SchemaGraph:
         self.edges.append(e); self.adj.setdefault(a, []).append(e); self.adj.setdefault(b, []).append(e)
 
     def _components(self):
-        seen, comp, n = {}, 0, 0
-        self.comp = seen
+        seen, n = {}, 0
         for s in self.nodes:
             if s in seen: continue
             n += 1; st = [s]; seen[s] = n
@@ -436,7 +450,44 @@ class SchemaGraph:
                 for e in self.adj.get(u, ()):
                     v = e["b"] if e["a"] == u else e["a"]
                     if v not in seen: seen[v] = n; st.append(v)
+        self.comp = seen                                           # published only when complete
         return n
+
+    def mapping_index(self):
+        return {(e["a"], e["b"], tuple(e["acols"]), tuple(e["bcols"])): e for e in self.edges if e["type"] in ("FK", "CONFIRMED")}
+
+    def set_observed(self, specs, rev, counts=None):
+        """Replace the SQL_OBSERVED edges (and the P6Spy evidence attached to FK / confirmed edges) with `specs`. The new adjacency is built aside and swapped in
+        in one step, so a concurrent search sees either the old or the new graph, never a half-updated one; only the tables involved are touched."""
+        with self._obs_lock:
+            for e in self._obs_attached: (e.get("info") or {}).pop("observed", None)
+            used = {e["id"] for e in self.edges}; new, attached = [], []
+            for m in specs:
+                obs = {"source": "P6SPY", "first_seen": m["first"], "last_seen": m["last"], "exec_count": m["exec"], "patterns": m["patterns"], "validation": "VALIDATED",
+                       "join_types": m["join_types"], "ambiguous_direction": m["ambiguous_direction"]}
+                if m["attach_to"] is not None:
+                    m["attach_to"].setdefault("info", {})["observed"] = obs; attached.append(m["attach_to"]); continue
+                eid = 10 ** 9 + int(m["keys"][0][:8], 16)
+                while eid in used: eid += 1
+                used.add(eid)
+                child, parent = m["child"], m["parent"]
+                info = {"evidence": [{"type": "SQL_OBSERVED", "score": None, "note": "Observed in P6Spy SQL: %d execution(s) of %d distinct statement(s)" % (m["exec"], m["patterns"])}],
+                        "norm_a": [inf.normalize_column(c, self.rules or []) for c in m["ccols"]], "norm_b": [inf.normalize_column(c, self.rules or []) for c in m["pcols"]],
+                        "cardinality": m["cardinality"], "cardinality_basis": m["cardinality_basis"], "ambiguous_direction": m["ambiguous_direction"], "rel_id": m["rel_id"], "origin": "P6SPY",
+                        "a_types": [inf.colinfo(self.meta, child, c).get("type") for c in m["ccols"]], "b_types": [inf.colinfo(self.meta, parent, c).get("type") for c in m["pcols"]],
+                        "observed": obs, "obs_tpl": {"child": m["ctpl"], "parent": m["ptpl"]}}
+                new.append({"id": eid, "a": child, "b": parent, "type": "SQL_OBSERVED", "acols": list(m["ccols"]), "bcols": list(m["pcols"]), "name": "sql:" + m["keys"][0][:8], "info": info})
+            touched = {n for e in new for n in (e["a"], e["b"])} | self._obs_nodes
+            adj = dict(self.adj)
+            for n in touched: adj[n] = [e for e in self.adj.get(n, ()) if e["type"] != "SQL_OBSERVED"]
+            for e in new: adj.setdefault(e["a"], []).append(e); adj.setdefault(e["b"], []).append(e)
+            changed = {x["id"] for x in self.edges if x["type"] == "SQL_OBSERVED"} != {x["id"] for x in new} or touched != self._obs_nodes
+            self.edges = [e for e in self.edges if e["type"] != "SQL_OBSERVED"] + new
+            self.adj = adj
+            self._obs_attached, self._obs_nodes, self.obs_rev = attached, {n for e in new for n in (e["a"], e["b"])}, rev
+            if changed: self.stats["components"] = self._components()
+            self.obs_stats = dict(counts or {}, observed_edges=len(new), observed_attached=len(attached))
+            self.stats.update(observed_edges=len(new), observed_attached=len(attached))
 
     # ---- path search
     def etype(self, e):
@@ -449,14 +500,14 @@ class SchemaGraph:
         return w.get(t, 1.0) + p["HOP_PENALTY"] + (p["INFERRED_EDGE_PENALTY"] if t in INFERRED_TYPES else 0.0)
 
     @staticmethod
-    def edge_ok(e, inferred, confirmed=True):
+    def edge_ok(e, inferred, confirmed=True, observed=True):
         t = e["type"]
-        return t == "FK" or (t == "CONFIRMED" and confirmed) or (t in INFERRED_TYPES and inferred)
+        return t == "FK" or (t == "CONFIRMED" and confirmed) or (t == "SQL_OBSERVED" and observed) or (t in INFERRED_TYPES and inferred)
 
     def k_paths(self, src, dst, cfg, inferred, k, depth, deadline, confirmed=True):
         """K cheapest simple paths. A* over partial paths with the exact remaining cost (reverse Dijkstra) as the heuristic, and each table expanded
         at most 2k times, so the search stays near the best paths even in a graph with 100k+ inferred edges. -> (paths, status)"""
-        cc = {}
+        obs = _obs_on(cfg); cc = {}
         def cost(e):
             c = cc.get(e["id"])
             if c is None: c = cc[e["id"]] = self.cost(e, cfg, inferred)
@@ -466,7 +517,7 @@ class SchemaGraph:
             d, u = heapq.heappop(q)
             if d > h.get(u, 1e18): continue
             for e in self.adj.get(u, ()):
-                if not self.edge_ok(e, inferred, confirmed): continue
+                if not self.edge_ok(e, inferred, confirmed, obs): continue
                 v = e["b"] if e["a"] == u else e["a"]; nd = d + cost(e)
                 if nd < h.get(v, 1e18): h[v] = nd; heapq.heappush(q, (nd, v))
             if time.time() > deadline: return [], "TIMEOUT"
@@ -483,7 +534,7 @@ class SchemaGraph:
             pops[u] = pops.get(u, 0) + 1
             if pops[u] > cap or len(es) >= depth: continue
             for e in self.adj.get(u, ()):
-                if not self.edge_ok(e, inferred, confirmed): continue
+                if not self.edge_ok(e, inferred, confirmed, obs): continue
                 v = e["b"] if e["a"] == u else e["a"]
                 if v in nodes or v not in h: continue
                 n += 1; nc = c + cost(e)
@@ -502,13 +553,18 @@ def join_condition(e, qa, qb, quote=True, version=None):
     """ON condition for edge e (a = child side, b = parent side); qa / qb are the aliases. A converted column is wrapped with its predefined strategy only."""
     q = qident if quote else (lambda x: x)
     convs, parts = (e.get("info") or {}).get("conv") or [], []
+    ot = (e.get("info") or {}).get("obs_tpl")                                  # SQL_OBSERVED: the conversions exactly as they appear in the application SQL
     for i, (x, y) in enumerate(zip(e["acols"], e["bcols"])):
         c = convs[i] if i < len(convs) else None
         ce, pe = "%s.%s" % (qa, q(x)), "%s.%s" % (qb, q(y))
         if c and c["side"] == "child": ce = inf.render_conv(c["strategy"], ce, version)
         if c and c["side"] == "parent": pe = inf.render_conv(c["strategy"], pe, version)
+        if ot: ce, pe = ot["child"][i].replace("{}", ce), ot["parent"][i].replace("{}", pe)
         parts.append("%s = %s" % (pe, ce))
     return " AND ".join(parts)
+
+
+def _obs_on(cfg): return bool((cfg.get("p6spy") or {}).get("include", True))
 
 
 def join_text(e): return join_condition(e, e["a"], e["b"], quote=False)
@@ -517,7 +573,7 @@ def join_text(e): return join_condition(e, e["a"], e["b"], quote=False)
 def _edge_out(e):
     t = e["type"]
     out = {"id": e["id"], "from": e["a"], "to": e["b"], "type": t, "label": ", ".join(e["acols"]) + " → " + ", ".join(e["bcols"]),
-           "kind": "confirmed" if t == "CONFIRMED" else "inferred" if t in INFERRED_TYPES else "", "name": e["name"], "a_cols": e["acols"], "b_cols": e["bcols"], "join": join_text(e)}
+           "kind": "confirmed" if t == "CONFIRMED" else "observed" if t == "SQL_OBSERVED" else "inferred" if t in INFERRED_TYPES else "", "name": e["name"], "a_cols": e["acols"], "b_cols": e["bcols"], "join": join_text(e)}
     out.update(e.get("info") or {})
     return out
 
@@ -791,12 +847,13 @@ def neighbours(graph, table, cfg, inferred=False, depth=1, limit=None, confirmed
     table = table.upper()
     if table not in graph.adj: raise ValueError("table not found in graph: " + table)
     depth = max(1, min(int(depth or 1), 20)); limit = max(1, min(int(limit or cfg["params"].get("MAX_NEIGHBOURS", 30)), 200))
+    obs = _obs_on(cfg)
     best, back, fr, hop = {table: 0.0}, {}, [table], {table: 0}
     for _ in range(depth):
         nxt = []
         for u in fr:
             for e in graph.adj.get(u, ()):
-                if not graph.edge_ok(e, inferred, confirmed): continue
+                if not graph.edge_ok(e, inferred, confirmed, obs): continue
                 v = e["b"] if e["a"] == u else e["a"]
                 c = best[u] + graph.cost(e, cfg, inferred)
                 if v not in best or c < best[v] - 1e-9:
@@ -812,9 +869,21 @@ def neighbours(graph, table, cfg, inferred=False, depth=1, limit=None, confirmed
             u, e = back[t]; edges[e["id"]] = e; ks.add(u); t = u
     ns = [table] + sorted(ks - {table}, key=lambda t: (best.get(t, 0), t))
     for e in graph.edges:                                       # relationships between the shown tables
-        if e["a"] in ks and e["b"] in ks and graph.edge_ok(e, inferred, confirmed): edges[e["id"]] = e
+        if e["a"] in ks and e["b"] in ks and graph.edge_ok(e, inferred, confirmed, obs): edges[e["id"]] = e
     nodes, root = _view_nodes(graph, ns, [_edge_out(e) for e in edges.values()], table, {table})
     return {"nodes": nodes, "root": root, "edges": [_edge_out(e) for e in edges.values()], "total": len(best) - 1, "shown": len(keep), "steps": max([hop[t] for t in ks] + [0]), "status": "OK" if len(best) > 1 else "NO_CONNECTION"}
+
+
+def sync_observed(graph, scope, schema, force=False):
+    """Bring the in-memory graph up to date with the persisted P6Spy evidence (cheap: one SQLite read unless the evidence changed). -> stats"""
+    rev = scope.store.rev()
+    if not force and graph.obs_rev == rev and graph.obs_stats is not None: return graph.obs_stats
+    t0 = time.time()
+    specs, counts = p6.build_specs(graph.meta, ident(schema), scope.store.relationships(), graph.mapping_index())
+    graph.set_observed(specs, rev, counts)
+    graph.obs_stats["sync_ms"] = round((time.time() - t0) * 1000)
+    scope.sync = graph.obs_stats
+    return graph.obs_stats
 
 
 # ---------------------------------------------------------------- cache + search
@@ -871,7 +940,7 @@ CACHE = GraphCache()
 
 
 # ---------------------------------------------------------------- flask routes
-def register(app, get_conn, base_dir, apps_root=None):
+def register(app, get_conn, base_dir, apps_root=None, p6_logs=None, p6_pull=None, p6_roots=()):
     """get_conn() -> a new DB connection (local or remote, chosen from the request); the xlsx is per App and DB schema under base_dir."""
     global _LEGACY_DIR
     _LEGACY_DIR = str(base_dir)
@@ -886,8 +955,43 @@ def register(app, get_conn, base_dir, apps_root=None):
         except Exception: pass
         return p
 
+    def mkkey(a, vm, conn, schema): return "%s|%s|%s|%s" % ((a or "").lower(), vm or "", conn or "", ident(schema))
+
     def key():
-        return "%s|%s|%s|%s" % (request.args.get("app", ""), request.args.get("vm_ip", ""), request.args.get("conn", ""), ident(request.args.get("schema") or (request.get_json(silent=True) or {}).get("schema", "")))
+        return mkkey(request.args.get("app", ""), request.args.get("vm_ip", ""), request.args.get("conn", ""), request.args.get("schema") or (request.get_json(silent=True) or {}).get("schema", ""))
+
+    # ---- P6Spy SQL-observed relationships: per App + DB schema SQLite evidence next to the ranking workbook
+    def p6_scope(path): return p6.scope_for(Path(path).parent / "p6spy_evidence.sqlite")
+
+    def p6_dirname(path): return Path(path).parent.parent.parent.parent.name
+
+    def p6_files(path, settings):
+        d, files, warn = p6.log_sources(settings, p6_logs(p6_dirname(path)) if p6_logs else Path(path).parent, p6_roots)
+        return d, files, warn
+
+    def p6_after(path, schema, k, build_vm=None):
+        """Synchronize the cached graph with the stored evidence (building the graph first, from a request-less thread, when `build_vm` is not None)."""
+        def after():
+            sc = p6_scope(path); g = CACHE.peek(k)
+            if g is None and build_vm is not None:
+                cfg = load_config(path)
+                def loader():
+                    with app.test_request_context("/", query_string={"vm_ip": build_vm}):
+                        c = get_conn()
+                        try: return load_oracle_metadata(c, schema)
+                        finally: c.close()
+                g, _w = CACHE.get(k, loader, cfg)
+            return sync_observed(g, sc, schema, force=True) if g is not None else None
+        return after
+
+    def p6_apply(path, cfg, schema=None):
+        """Start / stop the monitoring thread to match the saved setting."""
+        sc, s = p6_scope(path), cfg["p6spy"]
+        if s["auto"]:
+            sch = schema or Path(path).parent.name
+            p6.ensure_monitor(sc, lambda: load_config(path)["p6spy"], lambda: (lambda r: (r[1], r[2]))(p6_files(path, load_config(path)["p6spy"])),
+                              p6_after(path, sch, mkkey(p6_dirname(path), "", "", sch)))
+        else: p6.stop_monitor(sc)
 
     def graph(refresh=False):
         cfg = load_config(bp())
@@ -896,7 +1000,14 @@ def register(app, get_conn, base_dir, apps_root=None):
             c = get_conn()
             try: return load_oracle_metadata(c, schema)
             finally: c.close()
-        return CACHE.get(key(), loader, cfg, refresh), cfg
+        res = CACHE.get(key(), loader, cfg, refresh)
+        path = bp()
+        try:
+            sync_observed(res[0], p6_scope(path), schema)                                 # persisted SQL evidence is always merged, whatever the monitoring setting
+            if cfg["p6spy"]["auto"]: p6_apply(path, cfg, schema)                          # restores a saved "Automatic Monitoring" after a restart
+        except Exception as e:
+            res = (res[0], res[1] or "SQL-observed relationships could not be loaded: %s" % e)
+        return res, cfg
 
     def err(e, code=200): return jsonify({"ok": False, "error": str(e)}), code
 
@@ -998,7 +1109,98 @@ def register(app, get_conn, base_dir, apps_root=None):
     def api_schema_rank_cfg():
         try:
             if request.method == "PUT":
-                return jsonify({"ok": True, "config": save_config(bp(), {k: v for k, v in (request.get_json(silent=True) or {}).items() if k not in ("app", "schema")})})
+                body = {k: v for k, v in (request.get_json(silent=True) or {}).items() if k not in ("app", "schema")}
+                if "p6spy" in body: p6_files(bp(), body["p6spy"])                              # validates a custom log directory
+                c = save_config(bp(), body)
+                if "p6spy" in body: p6_apply(bp(), c, request.args.get("schema"))
+                return jsonify({"ok": True, "config": c})
             return jsonify({"ok": True, "config": load_config(bp()), "defaults": DEFAULTS, "path": str(bp().resolve())})
         except ValueError as e: return err(e)
         except Exception as e: return err(e)
+
+    # ---------------- P6Spy ingestion API
+    def p6_ctx():
+        path = bp(); cfg = load_config(path); schema = request.args.get("schema") or (request.get_json(silent=True) or {}).get("schema", "")
+        return path, cfg, ident(schema), p6_scope(path), key()
+
+    def p6_status_doc(path, cfg, schema, sc, k):
+        s = cfg["p6spy"]; tot = sc.store.totals(); st = sc.state
+        try: d, files, warn = p6_files(path, s)
+        except ValueError as e: d, files, warn = Path(s["log_dir"]), [], str(e)
+        g = CACHE.peek(k)
+        hold = sc.store.get("hold_auto", "0") == "1"
+        mon = ("Running" if p6.monitor_running(sc) else "Starting" if s["auto"] else "Disabled") + (" (paused after Clear SQL Evidence - run Scan Now to resume)" if s["auto"] and hold else "")
+        return {"ok": True, "settings": s, "log": {"dir": str(d), "pattern": s["pattern"], "files": [{"name": f.name, "size": f.stat().st_size} for f in files], "warning": warn},
+                "monitoring": {"enabled": s["auto"], "running": p6.monitor_running(sc), "hold": hold, "text": mon},
+                "ingestion": {"status": st["status"], "phase": st["phase"], "message": st["message"], "started": st["started"], "finished": st["finished"], "mode": st["mode"],
+                              "progress": st["progress"], "result": st["result"]},
+                "totals": tot, "sync": sc.sync or (g.obs_stats if g is not None else None), "graph_loaded": g is not None}
+
+    @app.route("/api/schema/p6spy/config", methods=["GET", "PUT"])
+    def api_schema_p6_config():
+        try:
+            path = bp()
+            if request.method == "PUT":
+                body = request.get_json(silent=True) or {}
+                p6_files(path, body)
+                c = save_config(path, {"p6spy": {k: v for k, v in body.items() if k in p6.DEFAULT_SETTINGS}}); p6_apply(path, c, request.args.get("schema"))
+                return jsonify({"ok": True, "settings": c["p6spy"]})
+            return jsonify({"ok": True, "settings": load_config(path)["p6spy"], "defaults": p6.DEFAULT_SETTINGS})
+        except Exception as e: return err(e)
+
+    @app.route("/api/schema/p6spy/status", methods=["GET"])
+    def api_schema_p6_status():
+        try:
+            path, cfg, schema, sc, k = p6_ctx(); return jsonify(p6_status_doc(path, cfg, schema, sc, k))
+        except Exception as e: return err(e)
+
+    @app.route("/api/schema/p6spy/scan", methods=["POST"])
+    def api_schema_p6_scan():
+        try:
+            path, cfg, schema, sc, k = p6_ctx(); vm = request.args.get("vm_ip", ""); a = request.args.get("app", "")
+            def files():
+                if p6_pull and a:
+                    try: p6_pull(a)                                                         # refresh the Windows copy of spy.log from the app-server container
+                    except Exception: pass
+                d, fl, w = p6_files(path, load_config(path)["p6spy"]); return fl, w
+            p6.start_scan(sc, files, "manual", p6_after(path, schema, k, vm))
+            return jsonify({"ok": True, "started": True})
+        except p6.Busy as e: return jsonify({"ok": False, "error": str(e), "busy": True})
+        except Exception as e: return err(e)
+
+    @app.route("/api/schema/p6spy/clear", methods=["POST"])
+    def api_schema_p6_clear():
+        try:
+            if not (request.get_json(silent=True) or {}).get("confirm"): return err("Clearing SQL evidence needs an explicit confirmation", 400)
+            path, cfg, schema, sc, k = p6_ctx()
+            p6.clear_evidence(sc, cfg["p6spy"]["auto"], p6_after(path, schema, k))
+            return jsonify(p6_status_doc(path, cfg, schema, sc, k))
+        except p6.Busy as e: return jsonify({"ok": False, "error": str(e), "busy": True})
+        except Exception as e: return err(e)
+
+    @app.route("/api/schema/p6spy/relationships", methods=["GET"])
+    def api_schema_p6_relationships():
+        try:
+            path, cfg, schema, sc, k = p6_ctx(); g = CACHE.peek(k)
+            rows = sc.store.relationships()[:int(request.args.get("limit") or 500)]
+            ok = {}
+            if g is not None:
+                specs, _c = p6.build_specs(g.meta, schema, sc.store.relationships(), {})
+                ok = {key_ for m in specs for key_ in m["keys"]}
+            out = [{"id": r["rel_key"], "tables": [r["ltab"], r["rtab"]], "columns": [json.loads(r["lcols"]), json.loads(r["rcols"])], "conversions": [json.loads(r["ltpl"]), json.loads(r["rtpl"])],
+                    "join_types": json.loads(r["join_types"]), "first_seen": r["first_seen"], "last_seen": r["last_seen"], "exec_count": r["exec_count"], "patterns": r["patterns"],
+                    "validation": ("VALIDATED" if r["rel_key"] in ok else "UNRESOLVED") if g is not None else "NOT_CHECKED"} for r in rows]
+            return jsonify({"ok": True, "relationships": out})
+        except Exception as e: return err(e)
+
+    def _p6_startup():
+        """Restore saved Automatic Monitoring after a restart (reads the small workbooks only; nothing is scanned unless a workbook has it ON)."""
+        try:
+            time.sleep(3)
+            for cp in sorted(Path(apps_root or base_dir).glob("*/DataBase/Oracle/*/" + CONFIG_NAME)):
+                try:
+                    c = load_config(cp)
+                    if c["p6spy"]["auto"]: p6_apply(cp, c, cp.parent.name)
+                except Exception: continue
+        except Exception: pass
+    if os.environ.get("DWB_NO_P6SPY_STARTUP") != "1": threading.Thread(target=_p6_startup, name="p6spy-startup", daemon=True).start()
