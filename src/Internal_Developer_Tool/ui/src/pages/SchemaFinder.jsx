@@ -8,7 +8,7 @@ const q = (extra) => (extra ? (extra.startsWith('&') ? extra : '&' + extra) : ''
 
 export default function SchemaFinder({ schema, extra = '', RelView, loadCols, startTable = '' }) {
   const [sel, setSel] = useState([]), [text, setText] = useState(''), [sugg, setSugg] = useState([]), [hi, setHi] = useState(0)
-  const [inf, setInf] = useState(false), [maxPaths, setMaxPaths] = useState(5), [depth, setDepth] = useState(10)
+  const [inf, setInf] = useState(false), [maxPaths, setMaxPaths] = useState(5), [depth, setDepth] = useState(10), [nbDepth, setNbDepth] = useState(2)
   const [res, setRes] = useState(null), [busy, setBusy] = useState(false), [err, setErr] = useState(''), [pi, setPi] = useState(-1)
   const [nb, setNb] = useState(null)
   const [stats, setStats] = useState(null), [cfgOpen, setCfgOpen] = useState(false)
@@ -23,10 +23,10 @@ export default function SchemaFinder({ schema, extra = '', RelView, loadCols, st
     return () => clearTimeout(tm.current)
   }, [text, sel])
 
-  const neighbours = async (t, d = Math.min(depth, 3)) => {
+  const neighbours = async (t, d = nbDepth) => {
     setBusy(true); setErr(''); setRes(null); setNb(null); setPi(-1)
     try {
-      const r = await fetch(`/api/schema/neighbours?${base}&table=${encodeURIComponent(t)}&depth=${d}${inf ? '&inferred=1' : ''}`).then(r => r.json())
+      const r = await fetch(`/api/schema/neighbours?${base}&table=${encodeURIComponent(t)}&depth=${d}&limit=${maxPaths}${inf ? '&inferred=1' : ''}`).then(r => r.json())
       if (r.ok) setNb(r); else setErr(r.error)
     } catch (e) { setErr('Request failed') }
     setBusy(false)
@@ -71,12 +71,12 @@ export default function SchemaFinder({ schema, extra = '', RelView, loadCols, st
           </div>
           <div style={{ display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap', alignItems: 'center', fontSize: 11 }}>
             <label style={{ cursor: 'pointer' }}><input type="checkbox" checked={inf} onChange={e => setInf(e.target.checked)} /> Include inferred</label>
-            <span>Paths <select value={maxPaths} onChange={e => setMaxPaths(+e.target.value)}>{[1, 3, 5, 10, 20].map(n => <option key={n}>{n}</option>)}</select></span>
-            <span>Depth <select value={depth} onChange={e => setDepth(+e.target.value)}>{[2, 4, 6, 8, 10, 15, 20].map(n => <option key={n}>{n}</option>)}</select></span>
+            <span>Paths <select value={maxPaths} onChange={e => setMaxPaths(+e.target.value)}>{[1, 3, 5, 10, 20, 50].map(n => <option key={n}>{n}</option>)}</select></span>
+            <span>Depth <select value={sel.length === 1 ? nbDepth : depth} onChange={e => (sel.length === 1 ? setNbDepth : setDepth)(+e.target.value)}>{[1, 2, 3, 4, 5, 6, 8, 10, 15, 20].map(n => <option key={n}>{n}</option>)}</select></span>
           </div>
           <div style={{ display: 'flex', gap: 6, marginTop: 8, alignItems: 'center' }}>
-            <button className="btn btn-sm btn-primary" disabled={sel.length < 2 || busy} onClick={find} title={sel.length < 2 ? 'Select at least two tables' : ''}>{busy ? 'Searching…' : 'Find Relationships'}</button>
             <button className="btn btn-sm btn-primary" disabled={sel.length !== 1 || busy} onClick={() => neighbours(sel[0])} title={sel.length !== 1 ? 'Select exactly one table' : 'Neighbours ranked with the ranking configuration'}>Find Neighbours</button>
+            <button className="btn btn-sm btn-primary" disabled={sel.length < 2 || busy} onClick={find} title={sel.length < 2 ? 'Select at least two tables' : ''}>{busy ? 'Searching…' : 'Find Relationships'}</button>
             <button className="btn btn-sm" disabled={!sel.length} onClick={() => { setSel([]); setRes(null); setNb(null); setErr('') }}>Clear</button>
           </div>
           {stats && <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 6 }}>Graph: {stats.tables} tables, {stats.fk_edges} FK, {stats.inferred_edges} inferred, {stats.components} groups · built {stats.built.replace('T', ' ')} <button className="btn btn-sm" onClick={refresh}>Refresh</button> <button className="btn btn-sm" onClick={() => setCfgOpen(true)}>Ranking config</button></div>}
