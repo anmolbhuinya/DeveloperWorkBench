@@ -10,7 +10,7 @@ export default function SchemaFinder({ schema, extra = '', RelView, loadCols, st
   const [sel, setSel] = useState([]), [text, setText] = useState(''), [sugg, setSugg] = useState([]), [hi, setHi] = useState(0)
   const [inf, setInf] = useState(false), [maxPaths, setMaxPaths] = useState(5), [depth, setDepth] = useState(10), [nbDepth, setNbDepth] = useState(2)
   const [res, setRes] = useState(null), [busy, setBusy] = useState(false), [err, setErr] = useState(''), [pi, setPi] = useState(-1)
-  const [nb, setNb] = useState(null)
+  const [nb, setNb] = useState(null), [valData, setValData] = useState(false), [edgeSel, setEdgeSel] = useState(null)
   const [open, setOpen] = useState(true), [stats, setStats] = useState(null), [cfgOpen, setCfgOpen] = useState(false)
   const base = `schema=${encodeURIComponent(schema)}${q(extra)}`
   const tm = useRef(null)
@@ -41,9 +41,9 @@ export default function SchemaFinder({ schema, extra = '', RelView, loadCols, st
     else if (e.key === 'Backspace' && !text && sel.length) setSel(sel.slice(0, -1))
   }
   const find = async () => {
-    setBusy(true); setErr(''); setRes(null); setNb(null); setPi(-1)
+    setBusy(true); setErr(''); setRes(null); setNb(null); setPi(-1); setEdgeSel(null)
     try {
-      const d = await fetch(`/api/schema/relationships/find?${base}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ schema, tables: sel, include_inferred: inf, max_paths: maxPaths, max_depth: depth }) }).then(r => r.json())
+      const d = await fetch(`/api/schema/relationships/find?${base}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ schema, tables: sel, include_inferred: inf, validate_data: inf && valData, max_paths: maxPaths, max_depth: depth }) }).then(r => r.json())
       if (d.ok) setRes(d); else setErr(d.error)
     } catch (e) { setErr('Request failed') }
     setBusy(false)
@@ -73,7 +73,8 @@ export default function SchemaFinder({ schema, extra = '', RelView, loadCols, st
             </div>}
           </div>
           <div style={{ display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap', alignItems: 'center', fontSize: 11 }}>
-            <label style={{ cursor: 'pointer' }}><input type="checkbox" checked={inf} onChange={e => setInf(e.target.checked)} /> Include inferred</label>
+            <label style={{ cursor: 'pointer' }}><input type="checkbox" checked={inf} onChange={e => setInf(e.target.checked)} /> Include Inferred Paths</label>
+            <label style={{ cursor: inf ? 'pointer' : 'default', opacity: inf ? 1 : 0.5 }} title="Optional: profiles the inferred relationships on the paths found against real table data (bounded, read-only)"><input type="checkbox" disabled={!inf} checked={inf && valData} onChange={e => setValData(e.target.checked)} /> Validate Inferred Relationships Using Data</label>
             <span>Paths <select value={maxPaths} onChange={e => setMaxPaths(+e.target.value)}>{[1, 3, 5, 10, 20, 50].map(n => <option key={n}>{n}</option>)}</select></span>
             <span>Depth <select value={sel.length === 1 ? nbDepth : depth} onChange={e => (sel.length === 1 ? setNbDepth : setDepth)(+e.target.value)}>{[1, 2, 3, 4, 5, 6, 8, 10, 15, 20].map(n => <option key={n}>{n}</option>)}</select></span>
           </div>
@@ -85,6 +86,7 @@ export default function SchemaFinder({ schema, extra = '', RelView, loadCols, st
           {!stats && <div style={{ marginTop: 6 }}><button className="btn btn-sm" disabled={!sel.length} onClick={() => { setSel([]); setRes(null); setNb(null); setErr('') }}>Clear</button></div>}
         </div>
         {err && <div style={{ color: 'var(--red, #c00)', fontSize: 12 }}>{err}</div>}
+        {edgeSel && <EdgeInfo e={edgeSel} onClose={() => setEdgeSel(null)} />}
         {nb && <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{nb.status === 'NO_CONNECTION' ? 'This table has no relationships' + (inf ? '.' : ' - try including inferred.') : `Steps: ${nb.steps} · showing the ${nb.shown} closest of ${nb.total} related table(s), ranked by the ranking configuration.`}</div>}
         {res && <div style={{ fontSize: 12 }}>
           {(res.message || STATUS[res.status]) && res.status !== 'OK' && <div style={{ color: 'var(--text-muted)', marginBottom: 4 }}>{res.message || STATUS[res.status]}{res.status === 'TIMEOUT' && ' ' + STATUS.TIMEOUT}</div>}
@@ -93,16 +95,69 @@ export default function SchemaFinder({ schema, extra = '', RelView, loadCols, st
           {res.paths.map((p, i) => <div key={i} style={{ ...box, marginBottom: 6, outline: pi === i ? '2px solid var(--accent, #2563eb)' : 'none', cursor: res.approximate ? 'default' : 'pointer' }} onClick={() => !res.approximate && setPi(pi === i ? -1 : i)}>
             <div><b>{res.approximate ? 'Join tree' : 'Path ' + p.rank}</b> · score {p.score.total} <span style={{ color: 'var(--text-muted)' }}>(edges {p.score.edge_weights} + hops {p.score.hop_penalty} + inferred {p.score.inferred_penalty}; {p.score.hops} hop(s))</span></div>
             <div style={{ fontSize: 11, margin: '3px 0' }}>{p.tables.join(' → ')}</div>
-            {p.edges.map(e => <div key={e.id} style={{ fontSize: 10, color: e.type === 'FK' ? 'inherit' : 'var(--text-muted)' }}>{e.from.split('.')[1]} ({e.label}) {e.to.split('.')[1]} {e.type !== 'FK' && <i>[{e.type}]</i>}</div>)}
+            {p.many_to_many_via && p.many_to_many_via.length > 0 && <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>Possible MANY_TO_MANY via bridge table {p.many_to_many_via.map(t => t.split('.')[1]).join(', ')}</div>}
+            {p.edges.map(e => <div key={e.id} onClick={ev => { ev.stopPropagation(); setEdgeSel(e) }} title="Click for the evidence" style={{ cursor: 'pointer', fontSize: 10, color: e.type === 'FK' ? 'inherit' : 'var(--text-muted)' }}>{e.from.split('.')[1]} ({e.label}) {e.to.split('.')[1]} {e.type !== 'FK' && <i>[{e.type}]</i>}</div>)}
             <details onClick={e => e.stopPropagation()}><summary style={{ cursor: 'pointer', fontSize: 11 }}>SQL</summary>
               <pre style={{ fontSize: 10, whiteSpace: 'pre-wrap', margin: '2px 0' }}>{p.sql}</pre><button className="btn btn-sm" onClick={() => copy(p.sql)}>Copy SQL</button></details>
           </div>)}
         </div>}
       </div>
       <div style={{ flex: 1, minWidth: 0, ...box, padding: 0 }}>
-        {shown && shown.nodes && shown.nodes.length ? <RelView key={pi + ':' + (res ? res.paths.length : nb ? 'n' + nb.shown : '') + ':' + sel.join(',')} g={shown} mode="table" markSelected afterZoom={[{ label: '⚙ Ranking config', title: 'View or edit relationship ranking configuration', onClick: () => setCfgOpen(true) }]} /> : <div style={{ padding: 20, color: 'var(--text-muted)', fontSize: 12 }}>Select two or more tables and click Find Relationships. Only the selected and connecting tables are drawn.<div style={{ marginTop: 8 }}><button className="btn btn-sm" onClick={() => setCfgOpen(true)}>⚙ Ranking config</button></div></div>}
+        {shown && shown.nodes && shown.nodes.length ? <RelView key={pi + ':' + (res ? res.paths.length : nb ? 'n' + nb.shown : '') + ':' + sel.join(',')} g={shown} mode="table" markSelected onEdgeClick={setEdgeSel} afterZoom={[{ label: '⚙ Ranking config', title: 'View or edit relationship ranking configuration', onClick: () => setCfgOpen(true) }]} /> : <div style={{ padding: 20, color: 'var(--text-muted)', fontSize: 12 }}>Select two or more tables and click Find Relationships. Only the selected and connecting tables are drawn.<div style={{ marginTop: 8 }}><button className="btn btn-sm" onClick={() => setCfgOpen(true)}>⚙ Ranking config</button></div></div>}
       </div>
       {cfgOpen && <RankingConfig onClose={() => setCfgOpen(false)} onSaved={refresh} />}
+    </div>
+  )
+}
+
+function EdgeInfo({ e, onClose }) {
+  const v = e.data_validation, ev = e.final_evidence || e.evidence || [], small = { fontSize: 11, margin: '2px 0' }
+  const tn = t => t.split('.')[1]
+  return (
+    <div style={{ ...box, fontSize: 11, borderColor: '#8e24aa' }}>
+      <div style={{ display: 'flex' }}><b>{tn(e.to)} → {tn(e.from)}</b><button onClick={onClose} style={{ marginLeft: 'auto', border: 'none', background: 'none', cursor: 'pointer', color: 'var(--text)' }}>✕</button></div>
+      <div style={small}>Relationship: <b>{e.type}</b>{e.score != null && <> · inference score <b>{e.final_score != null ? e.final_score + ' (with data; ' + e.final_type + ')' : e.score}</b></>}</div>
+      <div style={small}>Join: <code>{e.join}</code></div>
+      {e.type !== 'FK' && <div style={small}>Original columns: {e.b_cols.join(', ')} (parent) = {e.a_cols.join(', ')} (child)<br />Normalized: {(e.norm_b || []).join(', ')} = {(e.norm_a || []).join(', ')}</div>}
+      <div style={small}>Cardinality (parent → child): <b>{e.type !== 'FK' && e.cardinality_basis === 'INFERRED_METADATA' ? 'Likely ' : ''}{e.cardinality || 'UNKNOWN'}</b> <span style={{ color: 'var(--text-muted)' }}>({(e.cardinality_basis || 'UNKNOWN').toLowerCase().replace('_', ' ')})</span>{e.observed_cardinality && <> · observed in data{v && v.sampled ? ' (sample)' : ''}: <b>{e.observed_cardinality}</b></>}</div>
+      {e.ambiguous_direction && <div style={{ ...small, color: 'var(--text-muted)' }}>Direction is a guess: neither column is a key.</div>}
+      <div style={small}><b>Evidence</b></div>
+      {ev.map((x, i) => <div key={i} style={{ marginLeft: 8 }}>{x.score != null ? (x.score >= 0 ? '+' : '') + x.score : '•'} {x.note || x.type}</div>)}
+      <div style={small}><b>Data validation:</b> {!v ? 'Not performed' : v.status === 'VALIDATED' ? `${v.match_pct}% of ${v.child_rows} child rows match a parent${v.sampled ? ' (SAMPLED - first ' + v.sample_limit + ' rows, not complete coverage)' : ' (complete)'}; ${v.unmatched_rows} unmatched; max ${v.max_children_per_parent} child row(s) per parent` : v.status + (v.error ? ': ' + v.error : v.note ? ': ' + v.note : '')}</div>
+      {e.type !== 'FK' && <div style={{ ...small, color: 'var(--text-muted)' }}>A heuristic from names, keys and types - it does not prove business meaning.</div>}
+    </div>
+  )
+}
+
+function NamingRules({ cfg, setCfg }) {
+  const rules = cfg.naming || [], set = (i, k, v) => setCfg({ ...cfg, naming: rules.map((r, j) => j === i ? { ...r, [k]: v } : r) })
+  const cell = { fontSize: 11, width: '100%' }
+  return (
+    <div>
+      <b style={{ fontSize: 11 }}>Column naming rules (applied by priority; abbreviations replace whole name parts only)</b>
+      <table style={{ width: '100%', fontSize: 11 }}><thead><tr><th>On</th><th>Type</th><th>Pattern</th><th>Replacement</th><th>Prio</th><th>Description</th><th /></tr></thead><tbody>
+        {rules.map((r, i) => <tr key={i}>
+          <td><input type="checkbox" checked={!!r.enabled} onChange={e => set(i, 'enabled', e.target.checked)} /></td>
+          <td><select style={cell} value={r.type} onChange={e => set(i, 'type', e.target.value)}>{['PREFIX', 'ABBREVIATION', 'TOKEN_REPLACEMENT'].map(t => <option key={t}>{t}</option>)}</select></td>
+          <td><input style={cell} value={r.pattern} onChange={e => set(i, 'pattern', e.target.value.toUpperCase())} /></td>
+          <td><input style={cell} value={r.replacement} disabled={r.type === 'PREFIX'} onChange={e => set(i, 'replacement', e.target.value.toUpperCase())} /></td>
+          <td><input style={{ ...cell, width: 44 }} type="number" value={r.priority} onChange={e => set(i, 'priority', +e.target.value)} /></td>
+          <td><input style={cell} value={r.description || ''} onChange={e => set(i, 'description', e.target.value)} /></td>
+          <td><button className="btn btn-sm" title="Delete rule" onClick={() => setCfg({ ...cfg, naming: rules.filter((_, j) => j !== i) })}>✕</button></td></tr>)}
+      </tbody></table>
+      <button className="btn btn-sm" onClick={() => setCfg({ ...cfg, naming: [...rules, { id: '', type: 'ABBREVIATION', pattern: '', replacement: '', priority: 20, enabled: true, description: '' }] })}>+ Add rule</button>
+    </div>
+  )
+}
+
+function InferenceWeights({ cfg, setCfg }) {
+  const ws = cfg.inf_weights || [], set = (i, k, v) => setCfg({ ...cfg, inf_weights: ws.map((r, j) => j === i ? { ...r, [k]: v } : r) })
+  return (
+    <div>
+      <b style={{ fontSize: 11 }}>Inference scoring (heuristic evidence scores, not probabilities; thresholds and data-validation limits are under Parameters)</b>
+      {ws.map((w, i) => <div key={w.type} style={{ display: 'flex', gap: 6, fontSize: 11, alignItems: 'center' }} title={w.description}>
+        <input type="checkbox" checked={!!w.enabled} onChange={e => set(i, 'enabled', e.target.checked)} /><span style={{ flex: 1 }}>{w.type}</span>
+        <input type="number" min="0" value={w.score} onChange={e => set(i, 'score', e.target.value)} style={{ width: 70 }} /></div>)}
     </div>
   )
 }
@@ -125,7 +180,7 @@ export function RankingConfig({ onClose, onSaved }) {
   const list = (k, label) => <div><b style={{ fontSize: 11 }}>{label}</b><textarea rows={5} style={{ width: '100%', fontSize: 11 }} value={cfg[k].join('\n')} onChange={e => setCfg({ ...cfg, [k]: e.target.value.split('\n').map(s => s.trim()).filter(Boolean) })} /></div>
   return (
     <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)', zIndex: 3300, display: 'flex', alignItems: 'center', justifyContent: 'center' }} onClick={onClose}>
-      <div onClick={e => e.stopPropagation()} style={{ ...box, width: 620, maxHeight: '86vh', overflow: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <div onClick={e => e.stopPropagation()} style={{ ...box, width: 860, maxWidth: '96vw', maxHeight: '88vh', overflow: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
         <div style={{ display: 'flex', alignItems: 'center' }}><b>Relationship ranking configuration</b><button onClick={onClose} style={{ marginLeft: 'auto', border: 'none', background: 'none', cursor: 'pointer', color: 'var(--text)' }}>✕</button></div>
         {!cfg ? <div>{msg || 'Loading…'}</div> : <>
           <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Version {cfg.meta.version} · {cfg.meta.modified} · relationship_ranking_config.xlsx</div>
@@ -134,10 +189,12 @@ export function RankingConfig({ onClose, onSaved }) {
             <div><b style={{ fontSize: 11 }}>Parameters</b>{Object.keys(cfg.params).map(k => <div key={k} style={{ display: 'flex', gap: 6, fontSize: 11 }}><span style={{ flex: 1 }}>{k}</span><input type="number" step="0.1" min="0" value={cfg.params[k]} onChange={e => setIn('params', k, e.target.value)} style={{ width: 70 }} /></div>)}</div>
             {list('col_excl', 'Excluded columns (inference)')}{list('tab_excl', 'Excluded tables')}
           </div>
+          <InferenceWeights cfg={cfg} setCfg={setCfg} />
+          <NamingRules cfg={cfg} setCfg={setCfg} />
           {msg && <div style={{ fontSize: 11 }}>{msg}</div>}
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             <button className="btn btn-sm btn-primary" onClick={() => save()}>Save</button>
-            <button className="btn btn-sm" onClick={() => { if (confirm('Restore default ranking configuration?')) save({ weights: defs.weights, params: defs.params, col_excl: defs.col_excl, tab_excl: defs.tab_excl }) }}>Restore defaults</button>
+            <button className="btn btn-sm" onClick={() => { if (confirm('Restore default ranking configuration?')) save({ weights: defs.weights, params: defs.params, col_excl: defs.col_excl, tab_excl: defs.tab_excl, naming: defs.naming, inf_weights: defs.inf_weights }) }}>Restore defaults</button>
             <a className="btn btn-sm" href="/api/schema/ranking/export" download>Download .xlsx</a>
             <label className="btn btn-sm" style={{ cursor: 'pointer' }}>Upload .xlsx<input type="file" accept=".xlsx" style={{ display: 'none' }} onChange={e => { upload(e.target.files[0]); e.target.value = '' }} /></label>
           </div>

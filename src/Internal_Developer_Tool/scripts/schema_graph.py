@@ -6,18 +6,22 @@ persisted in the database. The graph is a small pure-Python structure (no networ
 """
 import os, re, time, heapq, threading, shutil, datetime as _dt
 from pathlib import Path
+import schema_inference as inf
 
 CONFIG_NAME = "relationship_ranking_config.xlsx"
 SHEETS = ["RelationshipWeights", "RankingParameters", "ColumnExclusions", "TableExclusions", "ConfigurationMetadata"]
 DEFAULTS = {
     "weights": {"FK": 1.0, "STRONG_INFERRED": 3.0, "WEAK_INFERRED": 6.0},
     "params": {"HOP_PENALTY": 0.5, "INFERRED_EDGE_PENALTY": 2.0, "MAX_PATHS": 5, "MAX_DEPTH": 10,
-               "TIMEOUT_SECONDS": 10, "MAX_TABLES_PER_INFERRED_COLUMN": 40, "MAX_SELECTED_TABLES": 12, "MAX_NEIGHBOURS": 30},
+               "TIMEOUT_SECONDS": 10, "MAX_TABLES_PER_INFERRED_COLUMN": 40, "MAX_SELECTED_TABLES": 12, "MAX_NEIGHBOURS": 30, **inf.DEFAULT_PARAMS},
     "col_excl": ["CREATED_BY", "CREATED_DATE", "CREATED_ON", "CREATED_TS", "UPDATED_BY", "UPDATED_DATE", "UPDATED_ON", "UPDATED_TS",
                  "MODIFIED_BY", "MODIFIED_DATE", "LAST_UPDATED", "LAST_UPDATE_DATE", "UPDATE_TS", "CREATE_TS", "VERSION", "STATUS",
                  "STATUS_CODE", "ACTIVE_IND", "ACTIVE_FLAG", "DESCRIPTION", "NAME", "COMMENTS", "NOTES", "CODE", "TYPE", "ROW_VERSION"],
     "tab_excl": [],
+    "naming": inf.DEFAULT_RULES,
+    "inf_weights": inf.DEFAULT_EVIDENCE,
 }
+EVIDENCE_TYPES = [e["type"] for e in inf.DEFAULT_EVIDENCE]
 _IDENT = re.compile(r"^[A-Za-z][A-Za-z0-9_$#]{0,127}$")
 
 
@@ -48,6 +52,10 @@ def _write_cfg(path, cfg, version, who="DWB"):
     for c in cfg["col_excl"]: ws.append([c])
     ws = wb.create_sheet(SHEETS[3]); ws.append(["TableName"])
     for c in cfg["tab_excl"]: ws.append([c])
+    ws = wb.create_sheet("ColumnNamingRules"); ws.append(["RuleID", "RuleType", "Pattern", "Replacement", "Priority", "Enabled", "Description"])
+    for r in cfg.get("naming", []): ws.append([r["id"], r["type"], r["pattern"], r["replacement"], r["priority"], "TRUE" if r["enabled"] else "FALSE", r["description"]])
+    ws = wb.create_sheet("InferenceWeights"); ws.append(["EvidenceType", "Score", "Enabled", "Description"])
+    for r in cfg.get("inf_weights", []): ws.append([r["type"], r["score"], "TRUE" if r["enabled"] else "FALSE", r["description"]])
     ws = wb.create_sheet(SHEETS[4]); ws.append(["Key", "Value"])
     ws.append(["Version", version]); ws.append(["LastModified", _dt.datetime.now().isoformat(timespec="seconds")]); ws.append(["ModifiedBy", who])
     tmp = str(path) + ".tmp"
@@ -76,14 +84,41 @@ def _read_cfg(path):
             if v < 0: raise ValueError("negative weight for " + k)
         for k, v in cfg["params"].items():
             if v < 0: raise ValueError("negative parameter " + k)
+        cfg["naming"], cfg["inf_weights"] = _read_inference_sheets(wb)
         cfg["meta"] = {"version": int(float(meta.get("Version", 1) or 1)), "modified": str(meta.get("LastModified", "")), "by": str(meta.get("ModifiedBy", ""))}
         return cfg
     finally:
         wb.close()
 
 
+def _truthy(v): return v if isinstance(v, bool) else str(v).strip().upper() in ("TRUE", "1", "YES", "Y")
+
+
+def _read_inference_sheets(wb):
+    """The two inference sheets are optional, so a workbook written by an earlier version still loads (defaults are used)."""
+    rows = lambda n: [r for r in wb[n].iter_rows(min_row=2, values_only=True) if r and r[0] is not None and str(r[0]).strip()] if n in wb.sheetnames else None
+    nr, er = rows("ColumnNamingRules"), rows("InferenceWeights")
+    naming = copy_list(DEFAULTS["naming"])
+    if nr is not None:
+        naming, _errs = inf.validate_rules([{"id": r[0], "type": r[1], "pattern": r[2], "replacement": r[3], "priority": r[4], "enabled": _truthy(r[5]) if len(r) > 5 and r[5] is not None else True,
+                                             "description": r[6] if len(r) > 6 else ""} for r in nr])
+    ev = {e["type"]: dict(e) for e in DEFAULTS["inf_weights"]}
+    for r in er or []:
+        k = str(r[0]).strip().upper()
+        if k in ev:
+            try: ev[k]["score"] = float(r[1])
+            except Exception: pass
+            if len(r) > 2 and r[2] is not None: ev[k]["enabled"] = _truthy(r[2])
+            if len(r) > 3 and r[3]: ev[k]["description"] = str(r[3])
+    return naming, [ev[t] for t in EVIDENCE_TYPES]
+
+
+def copy_list(rows): return [dict(r) for r in rows]
+
+
 def _copy_defaults():
-    return {"weights": dict(DEFAULTS["weights"]), "params": dict(DEFAULTS["params"]), "col_excl": list(DEFAULTS["col_excl"]), "tab_excl": list(DEFAULTS["tab_excl"])}
+    return {"weights": dict(DEFAULTS["weights"]), "params": dict(DEFAULTS["params"]), "col_excl": list(DEFAULTS["col_excl"]), "tab_excl": list(DEFAULTS["tab_excl"]),
+            "naming": copy_list(DEFAULTS["naming"]), "inf_weights": copy_list(DEFAULTS["inf_weights"])}
 
 
 def load_config(base):
@@ -108,6 +143,16 @@ def save_config(base, cfg, who="DWB"):
     for k in DEFAULTS["params"]: clean["params"].setdefault(k, DEFAULTS["params"][k])
     for k in ("col_excl", "tab_excl"):
         clean[k] = sorted({str(x).strip().upper() for x in (cfg.get(k) or []) if str(x).strip()})
+    cur = load_config(base) if cfg_path(base).exists() else _copy_defaults()          # a request that leaves the naming rules / evidence weights out keeps the current ones
+    clean["naming"], errs = inf.validate_rules(cfg["naming"] if "naming" in cfg else cur["naming"])
+    if errs: raise ValueError("Column naming rules: " + "; ".join(errs))
+    ev = {e["type"]: dict(e) for e in DEFAULTS["inf_weights"]}
+    for r in (cfg["inf_weights"] if "inf_weights" in cfg else cur["inf_weights"]):
+        k = str(r.get("type", "")).strip().upper()
+        if k not in ev: raise ValueError("unknown evidence type: %s" % k)
+        ev[k].update(score=_num(r.get("score", 0), k), enabled=_truthy(r.get("enabled", True)), description=str(r.get("description", ev[k]["description"]))[:200])
+    clean["inf_weights"] = [ev[t] for t in EVIDENCE_TYPES]
+    if clean["params"].get("WEAK_INFERENCE_THRESHOLD", 0) > clean["params"].get("STRONG_INFERENCE_THRESHOLD", 0): raise ValueError("WEAK_INFERENCE_THRESHOLD must not exceed STRONG_INFERENCE_THRESHOLD")
     import filelock
     with _cfg_lock, filelock.FileLock(str(p) + ".lock", timeout=10):
         ver = 1
@@ -147,7 +192,7 @@ def import_config(base, data, who="DWB"):
 class Meta:
     """tables: set of 'OWNER.TABLE'; fks: [(name, child, parent, [child cols], [parent cols])];
     cols: {'OWNER.TABLE': {col: datatype}}; pks: {'OWNER.TABLE': {col}}"""
-    def __init__(self): self.tables, self.fks, self.cols, self.pks = set(), [], {}, {}
+    def __init__(self): self.tables, self.fks, self.cols, self.pks, self.keys, self.colinfo = set(), [], {}, {}, {}, {}
 
 
 def load_oracle_metadata(conn, schema):
@@ -166,11 +211,19 @@ def load_oracle_metadata(conn, schema):
         d = cons.setdefault(cn, ["%s.%s" % (schema, ct), "%s.%s" % (ro, rt), [], []]); d[2].append(c1); d[3].append(c2)
     m.fks = [(cn, d[0], d[1], d[2], d[3]) for cn, d in cons.items()]
     for a, b in ((f[1], f[2]) for f in m.fks): m.tables.add(a); m.tables.add(b)
-    cur.execute("SELECT table_name, column_name, data_type FROM all_tab_columns WHERE owner = :o ORDER BY table_name, column_id", {"o": schema})
-    for t, c, dt in cur.fetchall(): m.cols.setdefault("%s.%s" % (schema, t), {})[c] = dt
-    cur.execute("""SELECT k.table_name, cc.column_name FROM all_constraints k JOIN all_cons_columns cc
-                   ON cc.constraint_name = k.constraint_name AND cc.owner = k.owner WHERE k.owner = :o AND k.constraint_type = 'P'""", {"o": schema})
-    for t, c in cur.fetchall(): m.pks.setdefault("%s.%s" % (schema, t), set()).add(c)
+    cur.execute("""SELECT table_name, column_name, data_type, data_length, data_precision, data_scale, nullable
+                   FROM all_tab_columns WHERE owner = :o ORDER BY table_name, column_id""", {"o": schema})
+    for t, c, dt, ln, pr, sc, nl in cur.fetchall():
+        t = "%s.%s" % (schema, t)
+        m.cols.setdefault(t, {})[c] = dt; m.colinfo.setdefault(t, {})[c] = {"type": dt, "length": ln, "precision": pr, "scale": sc, "nullable": nl == "Y"}
+    cur.execute("""SELECT k.constraint_name, k.table_name, k.constraint_type, cc.column_name FROM all_constraints k JOIN all_cons_columns cc
+                   ON cc.constraint_name = k.constraint_name AND cc.owner = k.owner
+                   WHERE k.owner = :o AND k.constraint_type IN ('P', 'U') ORDER BY k.constraint_name, cc.position""", {"o": schema})
+    ks = {}
+    for cn, t, ty, c in cur.fetchall(): ks.setdefault((cn, "%s.%s" % (schema, t), ty), []).append(c)
+    for (cn, t, ty), cl in ks.items():                                      # composite keys stay together: a column of a composite key is not unique alone
+        m.keys.setdefault(t, []).append((tuple(cl), ty))
+        if ty == "P": m.pks.setdefault(t, set()).update(cl)
     cur.close()
     return m
 
@@ -185,35 +238,37 @@ class SchemaGraph:
         self.built = built or _dt.datetime.now().isoformat(timespec="seconds")
         excl_t = set(cfg["tab_excl"])
         ok = lambda n: n.split(".", 1)[1] not in excl_t
-        pair_fk = set()
+        if not meta.keys and meta.pks: meta.keys = {t: [(tuple(sorted(c)), "P")] for t, c in meta.pks.items()}
+        self.meta_keys = meta.keys
+        rules = cfg.get("naming", [])
+        fk_maps = set()
         for name, a, b, ac, bc in meta.fks:
             if a == b or not ok(a) or not ok(b): continue
-            self._add(a, b, "FK", ac, bc, name); pair_fk.add(frozenset((a, b)))
+            card, basis = inf.cardinality(meta, b, bc, a, ac, declared=True)
+            self._add(a, b, "FK", ac, bc, name, {"evidence": [{"type": "DECLARED_FK", "score": None, "note": "Foreign key constraint " + name}],
+                                                 "norm_a": [inf.normalize_column(c, rules) for c in ac], "norm_b": [inf.normalize_column(c, rules) for c in bc],
+                                                 "cardinality": card, "cardinality_basis": basis})
+            fk_maps.add((a, b, tuple(ac), tuple(bc)))
         self.fk_count = len(self.edges)
-        # inferred: same column name + same data type, not already linked by an FK; inverted index column -> tables
-        excl_c, mx = set(cfg["col_excl"]), int(cfg["params"].get("MAX_TABLES_PER_INFERRED_COLUMN", 40))
-        by_col = {}
-        for t, cols in meta.cols.items():
-            if t in meta.tables and ok(t):
-                for c in cols: by_col.setdefault(c, []).append(t)
-        for c, tabs in by_col.items():
-            if c in excl_c or len(tabs) < 2 or len(tabs) > mx: continue
-            tabs.sort()
-            for i in range(len(tabs)):
-                for j in range(i + 1, len(tabs)):
-                    x, y = tabs[i], tabs[j]
-                    if frozenset((x, y)) in pair_fk or meta.cols[x][c] != meta.cols[y][c]: continue
-                    xk, yk = c in meta.pks.get(x, ()), c in meta.pks.get(y, ())
-                    if xk == yk: kind, a, b = "WEAK_INFERRED", x, y            # key in both or neither: direction unknown
-                    else:
-                        kind = "STRONG_INFERRED"                                # the non-key side points at the key side
-                        a, b = (y, x) if xk else (x, y)
-                    self._add(a, b, kind, [c], [c], "inferred:" + c)
+        # inferred relationships: candidates from an inverted index of normalized names, scored with the configured evidence weights
+        cands, _norm = inf.generate_candidates(meta, cfg, rules)
+        rej = 0
+        for c in cands:
+            if (c["child"], c["parent"], tuple(c["ccols"]), tuple(c["pcols"])) in fk_maps: continue          # the same column mapping is already a declared FK
+            sc = inf.score_candidate(c, meta, cfg, rules)
+            if not sc or sc["type"] == "REJECTED": rej += 1; continue
+            card, basis = inf.cardinality(meta, c["parent"], c["pcols"], c["child"], c["ccols"])
+            self._add(c["child"], c["parent"], sc["type"], c["ccols"], c["pcols"], "inferred:" + ",".join(c["pcols"]),
+                      {"score": sc["score"], "evidence": sc["evidence"], "norm_a": sc["norm_child"], "norm_b": sc["norm_parent"],
+                       "cardinality": card, "cardinality_basis": basis, "ambiguous_direction": c["ambiguous"], "parent_key": sc["parent_key"]})
+        self.bridges = sorted(inf.bridge_tables(meta, [e for e in self.edges if e["type"] == "FK"]))
+        self.validation = {}
         self.stats = {"tables": len(self.nodes), "fk_edges": self.fk_count, "inferred_edges": len(self.edges) - self.fk_count,
-                      "components": self._components(), "built": self.built}
+                      "strong_inferred": sum(1 for e in self.edges if e["type"] == "STRONG_INFERRED"), "weak_inferred": sum(1 for e in self.edges if e["type"] == "WEAK_INFERRED"),
+                      "rejected_candidates": rej, "bridge_tables": len(self.bridges), "components": self._components(), "built": self.built}
 
-    def _add(self, a, b, kind, ac, bc, name):
-        e = {"id": len(self.edges), "a": a, "b": b, "type": kind, "acols": list(ac), "bcols": list(bc), "name": name}
+    def _add(self, a, b, kind, ac, bc, name, info=None):
+        e = {"id": len(self.edges), "a": a, "b": b, "type": kind, "acols": list(ac), "bcols": list(bc), "name": name, "info": info or {}}
         self.edges.append(e); self.adj.setdefault(a, []).append(e); self.adj.setdefault(b, []).append(e)
 
     def _components(self):
@@ -262,9 +317,15 @@ class SchemaGraph:
                 "hops": len(es), "inferred_edges": inf}
 
 
-def _edge_out(e, frm=None):
-    return {"id": e["id"], "from": e["a"], "to": e["b"], "type": e["type"], "label": ", ".join(e["acols"]) + " → " + ", ".join(e["bcols"]),
-            "kind": "inferred" if e["type"] != "FK" else "", "name": e["name"]}
+def join_text(e):
+    return " AND ".join("%s.%s = %s.%s" % (e["b"], y, e["a"], x) for x, y in zip(e["acols"], e["bcols"]))
+
+
+def _edge_out(e):
+    out = {"id": e["id"], "from": e["a"], "to": e["b"], "type": e["type"], "label": ", ".join(e["acols"]) + " → " + ", ".join(e["bcols"]),
+           "kind": "inferred" if e["type"] != "FK" else "", "name": e["name"], "a_cols": e["acols"], "b_cols": e["bcols"], "join": join_text(e)}
+    out.update(e.get("info") or {})
+    return out
 
 
 def build_sql(order, es):
@@ -282,7 +343,8 @@ def build_sql(order, es):
                 continue
             new = b if a in done else a
             on = " AND ".join("%s.%s = %s.%s" % (al[e["a"]], qident(x), al[e["b"]], qident(y)) for x, y in zip(e["acols"], e["bcols"]))
-            parts.append("%sJOIN %s %s ON %s%s" % ("" if e["type"] == "FK" else "-- inferred relationship\n", _qn(new), al[new], on, ""))
+            note = "" if e["type"] == "FK" else "-- inferred relationship (%s, score %s, %s) - verify before relying on it\n" % (e["type"], (e.get("info") or {}).get("score"), (e.get("info") or {}).get("cardinality", "UNKNOWN"))
+            parts.append("%sJOIN %s %s ON %s" % (note, _qn(new), al[new], on))
             done.add(new); pend.remove(e); prog = True
         if not prog: break
     return "\n".join(parts) + "\n"
@@ -354,6 +416,26 @@ def find(graph, tables, cfg, inferred=False, max_paths=None, depth=None, timeout
             if t not in ns: ns.append(t)
     res["edges"] = list(seen_e.values())
     res["nodes"], res["root"] = _view_nodes(graph, ns, res["edges"], terms[0], set(terms))
+    br = set(graph.bridges)
+    for pth in res["paths"]:                                    # A <- B -> C where B is a bridge table: possible many-to-many between A and C
+        es = pth["edges"]
+        pth["many_to_many_via"] = sorted({es[i]["from"] for i in range(len(es) - 1) if es[i]["from"] == es[i + 1]["from"] and es[i]["from"] in br})
+    return res
+
+
+def validate_result(graph, res, cfg, conn):
+    """Optional: profile the inferred edges of a result against real data (bounded, read-only), most promising first."""
+    todo = sorted({e["id"]: e for e in res["edges"] if e["type"] != "FK"}.values(), key=lambda e: -(e.get("score") or 0))
+    cap = int(cfg["params"].get("MAX_CANDIDATES_VALIDATED", 20))
+    for i, o in enumerate(todo):
+        e = graph.edges[o["id"]]
+        if o["id"] not in graph.validation:
+            graph.validation[o["id"]] = inf.validate_data(conn, e, cfg) if i < cap else {"status": "SKIPPED", "note": "candidate limit (%d) reached" % cap}
+    for coll in [res["edges"]] + [p["edges"] for p in res["paths"]]:
+        for o in coll:
+            v = graph.validation.get(o["id"])
+            if v and o["type"] != "FK": inf.apply_validation(o, v, cfg)
+    res["data_validation"] = {"requested": True, "validated": sum(1 for e in todo if graph.validation.get(e["id"], {}).get("status") == "VALIDATED")}
     return res
 
 
@@ -404,6 +486,12 @@ def neighbours(graph, table, cfg, inferred=False, depth=1, limit=None):
 
 
 # ---------------------------------------------------------------- cache + search
+def build_sig(cfg):
+    import json
+    keep = ("MAX_TABLES_PER_INFERRED_COLUMN", "STRONG_INFERENCE_THRESHOLD", "WEAK_INFERENCE_THRESHOLD", "ALLOW_POTENTIAL_TYPES", "REJECT_INCOMPATIBLE_TYPES")
+    return json.dumps([cfg["col_excl"], cfg["tab_excl"], cfg.get("naming"), cfg.get("inf_weights"), {k: cfg["params"].get(k) for k in keep}], sort_keys=True)
+
+
 class GraphCache:
     def __init__(self): self._lock, self._g, self._building = threading.RLock(), {}, {}
 
@@ -411,14 +499,14 @@ class GraphCache:
         """Lazy build; a refresh builds aside and swaps atomically, keeping the old graph if it fails."""
         with self._lock:
             g = self._g.get(key)
-            if g and not refresh and g.cfg_ver == cfg["meta"]["version"]: return g, None
+            if g and not refresh and g.sig == build_sig(cfg): return g, None
             lk = self._building.setdefault(key, threading.Lock())
         with lk:
             with self._lock:
                 g = self._g.get(key)
-                if g and not refresh and g.cfg_ver == cfg["meta"]["version"]: return g, None
+                if g and not refresh and g.sig == build_sig(cfg): return g, None
             try:
-                ng = SchemaGraph(loader(), cfg); ng.cfg_ver = cfg["meta"]["version"]
+                ng = SchemaGraph(loader(), cfg); ng.sig = build_sig(cfg)
             except Exception as e:
                 if g: return g, "Refresh failed, using previous graph: %s" % e
                 raise
@@ -469,6 +557,10 @@ def register(app, get_conn, base_dir):
             b = request.get_json(silent=True) or {}
             (g, warn), cfg = graph()
             r = find(g, [str(t) for t in (b.get("tables") or [])], cfg, bool(b.get("include_inferred")), b.get("max_paths"), b.get("max_depth"), b.get("timeout"))
+            if b.get("include_inferred") and b.get("validate_data"):
+                c = get_conn()
+                try: validate_result(g, r, cfg, c)
+                finally: c.close()
             r.update(ok=True, warning=warn, graph=g.stats)
             return jsonify(r)
         except ValueError as e: return err(e)
