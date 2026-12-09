@@ -37795,6 +37795,27 @@ sys.exit(out.channel.recv_exit_status())
             pass
     _ai_th.Thread(target=_help_sweep_jobs, daemon=True).start()
 
+    def _gh_push_call(method, path, **kw):
+        """GitHub API call with the credential `git push` itself uses (git credential manager = the account that owns the repo).
+        The secrets.xlsx token is a HealthEdge Enterprise Managed User token and is refused (403) for a personal repository."""
+        import requests as _rq, urllib3 as _u3, subprocess as _sp_c
+        _u3.disable_warnings()
+        tok = ""
+        try:
+            r = _sp_c.run(["git", "credential", "fill"], input="protocol=https\nhost=github.com\n\n", capture_output=True, text=True, timeout=30,
+                          creationflags=getattr(_sp_c, "CREATE_NO_WINDOW", 0), env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+            for ln in (r.stdout or "").splitlines():
+                if ln.startswith("password="): tok = ln[9:].strip()
+        except Exception:
+            pass
+        if not tok: tok = _scm_github_token()
+        if not tok: return None, "no GitHub credential available (git credential manager / secrets.xlsx)"
+        H = {"Authorization": "Bearer " + tok, "Accept": "application/vnd.github+json"}
+        try:
+            return _rq.request(method, "https://api.github.com" + path, headers=H, timeout=60, verify=False, **kw), ""
+        except Exception as e:
+            return None, "%s: %s" % (type(e).__name__, e)
+
     @app.route("/api/help/<kind>/<item_id>/git-push", methods=["POST"])
     def api_help_git_push(kind, item_id):
         import subprocess as _sp_g, datetime as _dt_g
@@ -37808,12 +37829,14 @@ sys.exit(out.channel.recv_exit_status())
             if row is None:
                 return jsonify({"ok": False, "error": "Not found"}), 404
             title, status = str(row[1].value or ""), str(row[3].value or "")
+            descr = str(row[2].value or "")
         if status != cfg["statuses"][1]:
             return jsonify({"ok": False, "error": f"Only {cfg['statuses'][1]} items can be pushed"})
         repo = PROJECTS_HOME.parent / "DWB_Workspace"
         if not (repo / ".git").exists():
             return jsonify({"ok": False, "error": f"Not a git repository: {repo}"})
-        msg = f"{'Wishlist' if kind == 'features' else 'Bug'}:{title}"
+        msg = title                                   # the item's title is the commit message
+        BR = "release-healthedge"                     # work is committed here, then raised as a PR against master and merged
         cf = getattr(_sp_g, "CREATE_NO_WINDOW", 0)
         log = []
         def _g(*args):
@@ -37822,17 +37845,46 @@ sys.exit(out.channel.recv_exit_status())
             log.append(f"$ git {' '.join(args[:2])}\n{out}")
             return r.returncode, out
         try:
+            rc, cur = _g("rev-parse", "--abbrev-ref", "HEAD")
+            if cur.strip().splitlines()[-1:] != [BR]:
+                rc, out = _g("checkout", BR)
+                if rc != 0:
+                    return jsonify({"ok": False, "error": f"could not switch to {BR}", "log": "\n".join(log)})
             rc, out = _g("add", ".")
             if rc != 0:
                 return jsonify({"ok": False, "error": "git add failed", "log": "\n".join(log)})
             rc, out = _g("commit", "-m", msg)
             if rc != 0 and "nothing to commit" not in out.lower():
                 return jsonify({"ok": False, "error": "git commit failed", "log": "\n".join(log)})
-            rc, out = _g("push")
-            if rc != 0 and ("no upstream" in out.lower() or "set-upstream" in out.lower()):
-                rc, out = _g("push", "--set-upstream", "origin", "HEAD")
+            rc, out = _g("push", "--set-upstream", "origin", BR)
             if rc != 0:
                 return jsonify({"ok": False, "error": "git push failed", "log": "\n".join(log)})
+            # PR against master (title = item title, body = item description), then merge it
+            rc, url = _g("remote", "get-url", "origin")
+            m_ = _jre.search(r"github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?\s*$", url.strip().splitlines()[-1] if url.strip() else "")
+            if not m_:
+                return jsonify({"ok": False, "error": "origin is not a GitHub repository", "log": "\n".join(log)})
+            own, rp = m_.group(1), m_.group(2)
+            r, e_ = _gh_push_call("GET", f"/repos/{own}/{rp}/pulls", params={"head": f"{own}:{BR}", "base": "master", "state": "open"})
+            if r is None:
+                return jsonify({"ok": False, "error": e_, "log": "\n".join(log)})
+            prs = r.json() if r.status_code == 200 else []
+            if prs:
+                num = prs[0]["number"]
+                _gh_push_call("PATCH", f"/repos/{own}/{rp}/pulls/{num}", json={"title": title, "body": descr})
+            else:
+                r, e_ = _gh_push_call("POST", f"/repos/{own}/{rp}/pulls", json={"title": title, "head": BR, "base": "master", "body": descr})
+                if r is None or r.status_code not in (200, 201):
+                    log.append(f"PR create failed: {e_ or (r.status_code, r.text[:300])}")
+                    return jsonify({"ok": False, "error": "pull request could not be created (nothing new to merge?)", "log": "\n".join(log)})
+                num = r.json()["number"]
+            log.append(f"PR #{num} {BR} -> master: {title}")
+            r, e_ = _gh_push_call("PUT", f"/repos/{own}/{rp}/pulls/{num}/merge", json={"merge_method": "merge", "commit_title": title})
+            if r is None or r.status_code != 200:
+                log.append(f"merge failed: {e_ or (r.status_code, r.text[:300])}")
+                return jsonify({"ok": False, "error": f"PR #{num} raised but could not be merged", "log": "\n".join(log)})
+            log.append(f"PR #{num} merged to master")
+            _g("fetch", "origin")
         except Exception as e:
             return jsonify({"ok": False, "error": str(e), "log": "\n".join(log)})
         with _help_lock:
