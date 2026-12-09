@@ -18264,9 +18264,42 @@ def create_flask_app():
             pass
         return lib
 
-    def _appmap_home(app_name):
-        """Recordings (tmp\appmap) live under DWB_Projects\Setup\Dev_Softwares\AppMap\<App>."""
+    def _appmap_legacy_home(app_name):
         return PROJECTS_HOME / "Setup" / "Dev_Softwares" / "AppMap" / app_name.title()
+
+    _proj_data_migrated = set()
+
+    def _move_tree(src, dst):
+        """Move src into dst (merging folders, never overwriting an existing file), then drop src folders left empty."""
+        src, dst = Path(src), Path(dst)
+        if not src.exists(): return
+        if src.is_dir():
+            dst.mkdir(parents=True, exist_ok=True)
+            for c in list(src.iterdir()): _move_tree(c, dst / c.name)
+            try: src.rmdir()
+            except OSError: pass
+        elif not dst.exists():
+            dst.parent.mkdir(parents=True, exist_ok=True); shutil.move(str(src), str(dst))
+
+    def _migrate_proj_data(app_name):
+        """One time per run: AppMap recordings (Setup\\Dev_Softwares\\AppMap\\<App>\\tmp\\appmap) and P6Spy logs (Setup\\Dev_Softwares\\P6Spy\\<App>)
+        move to DWB_Projects\\Local_Build_And_Deployment\\Applications\\<App>\\AppMap\\Recordings and ...\\P6Spy\\logs."""
+        if app_name in _proj_data_migrated: return
+        _proj_data_migrated.add(app_name)
+        try:
+            base = PROJECTS_HOME / "Local_Build_And_Deployment" / "Applications" / _APP_DIR_NAMES.get(app_name, app_name.capitalize())
+            old = _appmap_legacy_home(app_name)
+            _move_tree(old / "tmp" / "appmap", base / "AppMap" / "Recordings")
+            try: (old / "tmp").rmdir()
+            except OSError: pass
+            _move_tree(PROJECTS_HOME / "Setup" / "Dev_Softwares" / "P6Spy" / app_name.title(), base / "P6Spy" / "logs")
+        except Exception:
+            pass
+
+    def _appmap_home(app_name):
+        """DWB_Projects\\Local_Build_And_Deployment\\Applications\\<App>\\AppMap; recordings are in its Recordings folder."""
+        _migrate_proj_data(app_name)
+        return PROJECTS_HOME / "Local_Build_And_Deployment" / "Applications" / _APP_DIR_NAMES.get(app_name, app_name.capitalize()) / "AppMap"
 
     def _appmap_cfgdir(app_name):
         """appmap.yml + settings.json live under DeveloperWorkBench\Local_Build_And_Deployment\Applications\<App>\AppMap."""
@@ -18274,7 +18307,7 @@ def create_flask_app():
         try:
             d.mkdir(parents=True, exist_ok=True)
             for n in ("appmap.yml", "settings.json"):
-                src, dst = _appmap_home(app_name) / n, d / n
+                src, dst = _appmap_legacy_home(app_name) / n, d / n
                 if src.is_file() and not dst.exists():
                     shutil.move(str(src), str(dst))
         except Exception:
@@ -18404,11 +18437,11 @@ def create_flask_app():
             return False
 
     def _appmap_pull(app_name):
-        """Copy recordings written inside the container to <AppMap home>\\tmp\\appmap\\server."""
+        """Copy recordings written inside the container to <AppMap home>\\Recordings\\server."""
         c = _appmap_container_name(app_name)
         if not c or not _appmap_active(app_name)["enabled"]:
             return
-        dst = _appmap_home(app_name) / "tmp" / "appmap" / "server"
+        dst = _appmap_home(app_name) / "Recordings" / "server"
         dst.mkdir(parents=True, exist_ok=True)
         _appmap_dk(["cp", f"{c}:/tmp/appmap/out/.", str(dst)], timeout=120)
 
@@ -18420,7 +18453,7 @@ def create_flask_app():
 
     # ── P6Spy (JDBC proxy: SQL with bind values + result sets) for the Docker app server ──
     #   config   : DeveloperWorkBench\Setup\Dev_Softwares\P6Spy\<App>\ (spy.properties, settings.json)
-    #   project  : DWB_Projects\Setup\Dev_Softwares\P6Spy\<App>\ (spy.log pulled from the container)
+    #   project  : DWB_Projects\Local_Build_And_Deployment\Applications\<App>\P6Spy\logs (spy.log pulled from the container)
     #   jar      : Installed_Softwares\P6Spy\lib (Dev Softwares card)
     _P6_SPY_PROPS = ("modulelist=com.p6spy.engine.spy.P6SpyFactory,com.p6spy.engine.logging.P6LogFactory\n"
                      "logfile=/tmp/p6spy/spy.log\nappend=true\ndateformat=yyyy-MM-dd HH:mm:ss.SSS\n"
@@ -18435,7 +18468,8 @@ def create_flask_app():
         return d
 
     def _p6_home(app_name):
-        d = PROJECTS_HOME / "Setup" / "Dev_Softwares" / "P6Spy" / app_name.title()
+        _migrate_proj_data(app_name)
+        d = PROJECTS_HOME / "Local_Build_And_Deployment" / "Applications" / _APP_DIR_NAMES.get(app_name, app_name.capitalize()) / "P6Spy" / "logs"
         d.mkdir(parents=True, exist_ok=True)
         return d
 
@@ -19640,7 +19674,7 @@ done
         if hr and c:
             try: _appmap_pull(app_name)
             except Exception: pass
-            base = _appmap_home(app_name) / "tmp" / "appmap" / "server"
+            base = _appmap_home(app_name) / "Recordings" / "server"
             fs = [f for f in base.rglob("*.appmap.json") if f.stat().st_mtime >= since] if base.is_dir() else []
             for f in sorted(fs, key=lambda p: p.stat().st_mtime, reverse=True)[:300]:
                 try: ev = _js.loads(f.read_text(encoding="utf-8")).get("events", [])
@@ -20392,7 +20426,7 @@ done
                 return jsonify({"ok": False, "error": "appmap.yml cannot be empty"})
             p.write_text(txt.replace("\r\n", "\n"), encoding="utf-8")
         return jsonify({"ok": True, "path": str(p), "content": p.read_text(encoding="utf-8", errors="replace"),
-                        "output": str(_appmap_home(app_name) / "tmp" / "appmap"), "lib": str(_appmap_lib())})
+                        "output": str(_appmap_home(app_name) / "Recordings"), "lib": str(_appmap_lib())})
 
     def _lp(p):
         """Long-path safe Path: JUnit recordings are named after the test method and can pass Windows' 260 char limit (stat / open then fail)."""
@@ -20403,7 +20437,7 @@ done
 
     def _appmap_dirs(srcdir, app_name=None):
         root = Path(srcdir)
-        _own = (_appmap_home(app_name) / "tmp" / "appmap") if app_name else None
+        _own = (_appmap_home(app_name) / "Recordings") if app_name else None
         ds = [root / "tmp" / "appmap", root / "target" / "appmap", root / "build" / "appmap"]
         for pat in ("*/tmp/appmap", "*/target/appmap"):
             ds += list(root.glob(pat))
@@ -20628,7 +20662,7 @@ done
                 return jsonify({"ok": False, "error": "File not found"}), 404
             targets = [full]
         n = 0
-        _srv = _home / "tmp" / "appmap" / "server"
+        _srv = _home / "Recordings" / "server"
         for f in targets:
             try:
                 _lp(f).unlink(); n += 1
@@ -39175,7 +39209,7 @@ sys.exit(out.channel.recv_exit_status())
                     _jar.parent.mkdir(parents=True, exist_ok=True)
                     _ur_am.urlretrieve(f"https://repo1.maven.org/maven2/com/appland/appmap-agent/{_ver}/appmap-agent-{_ver}.jar", str(_jar))
                 _cfg = _appmap_yml_path(app_name)
-                _out = _appmap_home(app_name) / "tmp" / "appmap"
+                _out = _appmap_home(app_name) / "Recordings"
                 _out.mkdir(parents=True, exist_ok=True)
                 _opts = f"-javaagent:{_jar} -Dappmap.config.file={_cfg} -Dappmap.output.directory={_out}" + ("" if _amset["record_values"] else " -Dappmap.event.disableValue=true")
                 # JaCoCo (pom argLine) and AppMap both rewrite bytecode; JaCoCo fails on the AppMap-instrumented classes
