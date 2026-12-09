@@ -80,7 +80,7 @@ export function renderRelations(root, g, opts) {
       if (!dragMoved && Math.abs(dx) + Math.abs(dy) < 3) return
       if (!dragMoved) gdrag.ids.forEach(i => { if (els[i]) els[i].style.cursor = 'grabbing' })       // the hand only appears once a drag really starts
       dragMoved = true
-      const lim = mode === 'schema' ? [sel] : gdrag.ids       // the selected table must stay inside the canvas; neighbours may go beyond it
+      const lim = gdrag.ids       // the selected table must stay inside the canvas; neighbours may go beyond it
       const ddx = Math.max(dx, ...lim.map(i => -gdrag.o[i].x)), ddy = Math.max(dy, ...lim.map(i => -gdrag.o[i].y))
       gdrag.ids.forEach(i => { P[i].x = gdrag.o[i].x + ddx; P[i].y = gdrag.o[i].y + ddy; if (els[i]) { els[i].style.left = P[i].x + 'px'; els[i].style.top = P[i].y + 'px' } })
       gdrag.dx = ddx; gdrag.dy = ddy
@@ -235,6 +235,7 @@ export function renderRelations(root, g, opts) {
   const incident = {}; g.edges.forEach(e => { (incident[e.from] = incident[e.from] || []).push(e); (incident[e.to] = incident[e.to] || []).push(e) })
   const nameOnly = (a, b) => { const es = (incident[a] || []).filter(e => e.from === b || e.to === b); return es.length > 0 && es.every(e => e.kind === 'inferred') }
   const tone = n => {
+    if (opts.markSelected && n.selected && n.id !== sel) return ['rgba(230,81,0,0.30)', '#e65100']        // the tables asked for in Find relationships
     if (relFound && n.table === relFound && n.id !== sel && n.id !== g.root) return TEAL                       // the table that was searched for
     if (sel) { if (n.id === sel) return AMBER; if (parentsOf[sel].includes(n.id) || childrenOf[sel].includes(n.id)) { if (nameOnly(sel, n.id)) return PURPLE; return parentsOf[sel].includes(n.id) ? BLUE : GREEN } }
     if (n.id !== g.root && (incident[n.id] || []).length && incident[n.id].every(e => e.kind === 'inferred')) return PURPLE
@@ -265,7 +266,7 @@ export function renderRelations(root, g, opts) {
       const p = s('path', { d: geo.d, fill: 'none', stroke: touch ? '#f59e0b' : inf ? '#8e24aa' : '#78909c', 'stroke-width': touch ? 2 : 1, 'stroke-opacity': dim ? 0.18 : 0.85, 'marker-end': touch ? 'url(#rh)' : 'url(#ra)' }, eg)
       if (inf) p.setAttribute('stroke-dasharray', '6 4')
       s('title', {}, p).textContent = e.label
-      if (mode !== 'schema' || touch) { const t = s('text', { x: geo.lx, y: geo.ly - 3, 'font-size': 9, 'text-anchor': 'middle', fill: dim ? '#b0bec5' : inf ? '#8e24aa' : '#78909c' }, eg); t.textContent = (inf ? '≈ ' : '') + (e.label.length > 38 ? e.label.slice(0, 37) + '…' : e.label) }
+      if (mode !== 'schema' || touch || opts.alwaysLabels) { const t = s('text', { x: geo.lx, y: geo.ly - 3, 'font-size': 9, 'text-anchor': 'middle', fill: dim ? '#b0bec5' : inf ? '#8e24aa' : '#78909c' }, eg); t.textContent = (inf ? '≈ ' : '') + (e.label.length > 38 ? e.label.slice(0, 37) + '…' : e.label) }
     })
   }
   const els = {}
@@ -285,11 +286,11 @@ export function renderRelations(root, g, opts) {
       box.title = n.schema + '.' + n.table + (mode === 'schema' ? ` - ${deg[n.id]} relation(s)` : '')
       els[n.id] = box
       box.onclick = ev => { ev.stopPropagation(); if (ev.ctrlKey) { nodeStep(n, 1); return } if (dragMoved) { dragMoved = false; return } onClickNode(n) }
-      if (mode !== 'schema' || (sel && isNb(n.id))) {                     // the selected one and its neighbours are dragged together (a box on its own when nothing is selected)
+      {                     // the selected one and its neighbours are dragged together (a box on its own when nothing is selected)
         box.onmousedown = ev => {
           if (ev.button !== 0 || ev.ctrlKey) return
           ev.stopPropagation(); ev.preventDefault()
-          const ids = (sel && isNb(n.id) ? [sel, ...nbr[sel]] : [n.id]).filter(i => P[i])
+          const ids = (mode !== 'schema' && sel && isNb(n.id) ? [sel, ...nbr[sel]] : [n.id]).filter(i => P[i])
           gdrag = { x: ev.clientX, y: ev.clientY, prim: n.id, ids, o: Object.fromEntries(ids.map(i => [i, { x: P[i].x, y: P[i].y }])) }
           dragMoved = false
         }
