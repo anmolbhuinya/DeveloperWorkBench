@@ -7,7 +7,7 @@ import AppMapTab from './AppMapTab'
 import P6SpyTab from './P6SpyTab'
 import InvestigationTab from './InvestigationTab'
 import EventsTab from './EventsTab'
-import { ScreenCfgProvider, ScreenConfigButton, resolveLocalTabs, usePanels } from './ScreenConfig'
+import { ScreenCfgProvider, ScreenConfigButton, resolveLocalTabs, orderAppTabs, usePanels } from './ScreenConfig'
 import { CacheTab, LdapTab, VaultTab } from './ServiceTabs'
 import { LogsTab, MetricsTab, ApplicationTraceTab } from './ObservabilityTabs'
 
@@ -261,10 +261,10 @@ export default function GenericLocalAppPage({
     return () => window.removeEventListener('dwb-nav', h)
   }, [])
   const hdr         = screenCfg.header || DEFAULT_SCREEN_CFG.header
-  const visibleTabs = resolveLocalTabs(screenCfg.tabs || DEFAULT_SCREEN_CFG.tabs, !!screenCfg.settings?.tabs_custom)
+  const visibleTabs = orderAppTabs(resolveLocalTabs(screenCfg.tabs || DEFAULT_SCREEN_CFG.tabs, !!screenCfg.settings?.tabs_custom)
     .filter(t => t.enabled !== false && t.key !== 'app_config')
     .map(t => (TAB_ICONS[t.key] && !/^\p{Extended_Pictographic}/u.test(String(t.label || '').trim())) ? { ...t, label: TAB_ICONS[t.key] + ' ' + t.label } : t)
-    .sort((a, b) => a.order - b.order)
+  )
   const resolvedTab = visibleTabs.find(t => t.key === activeTab)?.key ?? visibleTabs[0]?.key ?? 'code'
   return (
     <ScreenCfgProvider cfg={screenCfg}>

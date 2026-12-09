@@ -32,6 +32,13 @@ export const CATALOG = {
   },
 }
 
+// App development tabs: Code, then App Server, then API (when the app has them), then the rest in their configured order
+export function orderAppTabs(tabs) {
+  const rest = [...tabs].sort((a, b) => (a.order ?? 99) - (b.order ?? 99))
+  const first = ['code', 'app_server', 'api'].map(k => rest.find(t => t.key === k)).filter(Boolean)
+  return [...first, ...rest.filter(t => !first.includes(t))].map((t, i) => ({ ...t, order: i + 1 }))
+}
+
 // default positions of tabs the page adds itself when the screen config does not mention them
 export function resolveLocalTabs(cfgTabs, custom) {
   const base = (cfgTabs || []).filter(t => t.key !== 'appmap' && t.key !== 'p6spy')

@@ -47,7 +47,7 @@ const selStyle = {
 }
 
 import { TabBar, ScmTab } from './LocalAppShared'
-import { ScreenCfgProvider, ScreenConfigButton } from './ScreenConfig'
+import { ScreenCfgProvider, ScreenConfigButton, orderAppTabs } from './ScreenConfig'
 import { GpRunTab } from './GpRunPage'
 import ItTab from './ItTab'
 import {
@@ -274,7 +274,7 @@ export default function GenericRemoteAppPage({
 
   const hdr         = screenCfg.header || DEFAULT_SCREEN_CFG.header
   const _baseTabs  = screenCfg.tabs || DEFAULT_SCREEN_CFG.tabs
-  const visibleTabs = (_baseTabs.some(t => t.key === 'it') ? _baseTabs : [..._baseTabs, { key: 'it', label: '🧪 IT', enabled: true, order: (_baseTabs.find(t => t.key === 'code')?.order ?? 0) + 0.5 }]).filter(t => t.enabled !== false).sort((a, b) => a.order - b.order)
+  const visibleTabs = orderAppTabs((_baseTabs.some(t => t.key === 'it') ? _baseTabs : [..._baseTabs, { key: 'it', label: '🧪 IT', enabled: true, order: (_baseTabs.find(t => t.key === 'code')?.order ?? 0) + 0.5 }]).filter(t => t.enabled !== false))
   const resolvedTab = visibleTabs.find(t => t.key === activeTab)?.key ?? visibleTabs[0]?.key ?? 'code'
 
   const codeTabProps = {
