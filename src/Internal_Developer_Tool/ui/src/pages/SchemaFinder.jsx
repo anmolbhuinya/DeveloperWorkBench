@@ -9,7 +9,7 @@ const q = (extra) => (extra ? (extra.startsWith('&') ? extra : '&' + extra) : ''
 export default function SchemaFinder({ schema, extra = '', RelView, loadCols, startTable = '' }) {
   const [sel, setSel] = useState([]), [text, setText] = useState(''), [sugg, setSugg] = useState([]), [hi, setHi] = useState(0)
   const [inf, setInf] = useState(false), [maxPaths, setMaxPaths] = useState(5), [depth, setDepth] = useState(10), [nbDepth, setNbDepth] = useState(2)
-  const [res, setRes] = useState(null), [busy, setBusy] = useState(false), [err, setErr] = useState(''), [pi, setPi] = useState(-1)
+  const [res, setRes] = useState(null), [busy, setBusy] = useState(false), [err, setErr] = useState(''), [pi, setPi] = useState(-1), [picking, setPicking] = useState(-1), [refreshing, setRefreshing] = useState(false)
   const [nb, setNb] = useState(null), [valData, setValData] = useState(false), [edgeSel, setEdgeSel] = useState(null)
   const [cmp, setCmp] = useState(null), [open, setOpen] = useState(true), [stats, setStats] = useState(null), [cfgOpen, setCfgOpen] = useState(false)
   const base = `schema=${encodeURIComponent(schema)}${q(extra)}`
@@ -48,9 +48,12 @@ export default function SchemaFinder({ schema, extra = '', RelView, loadCols, st
     } catch (e) { setErr('Request failed') }
     setBusy(false)
   }
+  const pick = i => { setPicking(i); setTimeout(() => { setPi(x => x === i ? -1 : i); setTimeout(() => setPicking(-1), 700) }, 60) }          // paint the "loading" state before the diagram is redrawn
   const refresh = async () => {
-    setErr('')
+    if (refreshing) return
+    setErr(''); setRefreshing(true)
     const d = await fetch(`/api/schema/graph/refresh?${base}`, { method: 'POST' }).then(r => r.json()).catch(() => ({ error: 'Request failed' }))
+    setRefreshing(false)
     if (d.stats) setStats(d.stats); if (d.error) setErr(d.error)
     if (d.error) return
     if (res) find(); else if (nb && sel.length) neighbours(sel[0])          // the shown result is worked out again with the new configuration / graph
@@ -83,7 +86,7 @@ export default function SchemaFinder({ schema, extra = '', RelView, loadCols, st
             <button className="btn btn-sm btn-primary" disabled={sel.length < 2 || busy} onClick={find} title={sel.length < 2 ? 'Select at least two tables' : ''}>{busy ? 'Searching…' : 'Find Relationships'}</button>
             <button className="btn btn-sm" disabled={sel.length !== 2} onClick={() => setCmp([sel[0], sel[1]])} title="Compare every candidate column mapping between exactly two tables">Compare Candidates</button>
           </div>
-          {stats && <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 6 }}>Graph: {stats.tables} tables, {stats.fk_edges} FK, {stats.inferred_edges} inferred, {stats.components} groups · built {stats.built.replace('T', ' ')} <button className="btn btn-sm" onClick={refresh}>Refresh</button> <button className="btn btn-sm" disabled={!sel.length} onClick={() => { setSel([]); setRes(null); setNb(null); setErr('') }}>Clear</button></div>}
+          {stats && <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 6 }}>Graph: {stats.tables} tables, {stats.fk_edges} FK, {stats.inferred_edges} inferred, {stats.components} groups · built {stats.built.replace('T', ' ')} <button className="btn btn-sm" disabled={refreshing || busy} onClick={refresh}>{refreshing ? '⟳ Refreshing…' : 'Refresh'}</button>{refreshing && <span> rebuilding the relationship graph from the database - this can take a minute</span>} <button className="btn btn-sm" disabled={!sel.length} onClick={() => { setSel([]); setRes(null); setNb(null); setErr('') }}>Clear</button></div>}
           {!stats && <div style={{ marginTop: 6 }}><button className="btn btn-sm" disabled={!sel.length} onClick={() => { setSel([]); setRes(null); setNb(null); setErr('') }}>Clear</button></div>}
         </div>
         {err && <div style={{ color: 'var(--red, #c00)', fontSize: 12 }}>{err}</div>}
@@ -93,17 +96,19 @@ export default function SchemaFinder({ schema, extra = '', RelView, loadCols, st
           {(res.message || STATUS[res.status]) && res.status !== 'OK' && <div style={{ color: 'var(--text-muted)', marginBottom: 4 }}>{res.message || STATUS[res.status]}{res.status === 'TIMEOUT' && ' ' + STATUS.TIMEOUT}</div>}
           {res.warning && <div style={{ color: 'var(--text-muted)' }}>{res.warning}</div>}
           {res.approximate && res.paths.length > 0 && <div style={{ color: 'var(--text-muted)', marginBottom: 4 }}>Approximate join tree (Steiner approximation) for {res.selected.length} tables.</div>}
-          {res.paths.map((p, i) => <div key={i} style={{ ...box, marginBottom: 6, outline: pi === i ? '2px solid var(--accent, #2563eb)' : 'none', cursor: res.approximate ? 'default' : 'pointer' }} onClick={() => !res.approximate && setPi(pi === i ? -1 : i)}>
-            <div><b>{res.approximate ? 'Join tree' : 'Path ' + p.rank}</b> · score {p.score.total} <span style={{ color: 'var(--text-muted)' }}>(edges {p.score.edge_weights} + hops {p.score.hop_penalty} + inferred {p.score.inferred_penalty}; {p.score.hops} hop(s))</span></div>
-            <div style={{ fontSize: 11, margin: '3px 0' }}>{p.tables.join(' → ')}</div>
+          <style>{'.pf-path:not(.pf-off):hover{border-color:#2563eb!important;box-shadow:0 0 0 2px rgba(37,99,235,.35)} .pf-path:not(.pf-off):hover .pf-pick{background:rgba(37,99,235,.16)} .pf-pick{border:1px dashed #2563eb;border-radius:4px;padding:3px 6px;background:rgba(37,99,235,.06)} .pf-edge:hover{text-decoration:underline;background:rgba(142,36,170,.12)}'}</style>
+          {res.paths.map((p, i) => <div key={i} className={'pf-path' + (res.approximate ? ' pf-off' : '')} style={{ ...box, marginBottom: 6, outline: pi === i ? '2px solid var(--accent, #2563eb)' : 'none', opacity: picking >= 0 && picking !== i ? 0.5 : 1, transform: picking === i ? 'scale(0.98)' : undefined, background: picking === i ? 'rgba(37,99,235,0.2)' : pi === i ? 'rgba(37,99,235,0.08)' : undefined, cursor: res.approximate ? 'default' : picking >= 0 ? 'progress' : 'pointer' }} onClick={() => !res.approximate && picking < 0 && pick(i)}>
+            <div className={res.approximate ? '' : 'pf-pick'} title={res.approximate ? '' : 'Click to show this path in the diagram'}><div><b>{res.approximate ? 'Join tree' : 'Path ' + p.rank}</b>{picking === i ? <span style={{ color: 'var(--accent, #2563eb)' }}> ⟳ loading relation…</span> : pi === i ? <span style={{ color: 'var(--accent, #2563eb)' }}> ✓ shown in diagram (click again to show all)</span> : null} · score {p.score.total} <span style={{ color: 'var(--text-muted)' }}>(edges {p.score.edge_weights} + hops {p.score.hop_penalty} + inferred {p.score.inferred_penalty}; {p.score.hops} hop(s))</span></div>
+            <div style={{ fontSize: 11, margin: '3px 0' }}>{p.tables.join(' → ')}</div>{!res.approximate && picking !== i && pi !== i && <div style={{ fontSize: 10, color: '#2563eb' }}>👆 Click here to show this path in the diagram</div>}</div>
             {p.many_to_many_via && p.many_to_many_via.length > 0 && <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>Possible MANY_TO_MANY via bridge table {p.many_to_many_via.map(t => t.split('.')[1]).join(', ')}</div>}
-            {p.edges.map(e => <div key={e.id} onClick={ev => { ev.stopPropagation(); setEdgeSel(e) }} title="Click for the evidence" style={{ cursor: 'pointer', fontSize: 10, color: e.type === 'FK' ? 'inherit' : 'var(--text-muted)' }}>{e.from.split('.')[1]} ({e.label}) {e.to.split('.')[1]} {e.type !== 'FK' && <i>[{e.type}]</i>}</div>)}
+            {p.edges.map(e => <div key={e.id} className="pf-edge" onClick={ev => { ev.stopPropagation(); setEdgeSel(e) }} title="Click for the evidence" style={{ cursor: 'pointer', fontSize: 10, color: e.type === 'FK' ? 'inherit' : 'var(--text-muted)' }}>{e.from.split('.')[1]} ({e.label}) {e.to.split('.')[1]} {e.type !== 'FK' && <i>[{e.type}]</i>}</div>)}
             <details onClick={e => e.stopPropagation()}><summary style={{ cursor: 'pointer', fontSize: 11 }}>SQL</summary>
               <pre style={{ fontSize: 10, whiteSpace: 'pre-wrap', margin: '2px 0' }}>{p.sql}</pre><button className="btn btn-sm" onClick={() => copy(p.sql)}>Copy SQL</button></details>
           </div>)}
         </div>}
       </div>
-      <div style={{ flex: 1, minWidth: 0, ...box, padding: 0 }}>
+      <div style={{ flex: 1, minWidth: 0, ...box, padding: 0, position: 'relative' }}>
+        {picking >= 0 && <div style={{ position: 'absolute', inset: 0, zIndex: 20, background: 'rgba(255,255,255,0.55)', display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'all', cursor: 'progress' }}><div style={{ ...box, fontSize: 13, fontWeight: 600, boxShadow: '0 2px 10px rgba(0,0,0,0.25)' }}><span style={{ display: 'inline-block', animation: 'spin 0.9s linear infinite' }}>⟳</span> Loading the relation for {res && res.paths[picking] ? 'Path ' + res.paths[picking].rank : 'the path'}…</div></div>}
         {shown && shown.nodes && shown.nodes.length ? <RelView key={pi + ':' + (res ? res.paths.length : nb ? 'n' + nb.shown : '') + ':' + sel.join(',')} g={shown} mode="table" markSelected onEdgeClick={setEdgeSel} afterZoom={[{ label: '⚙ Ranking config', title: 'View or edit relationship ranking configuration', onClick: () => setCfgOpen(true) }]} /> : <div style={{ padding: 20, color: 'var(--text-muted)', fontSize: 12 }}>Select two or more tables and click Find Relationships. Only the selected and connecting tables are drawn.<div style={{ marginTop: 8 }}><button className="btn btn-sm" onClick={() => setCfgOpen(true)}>⚙ Ranking config</button></div></div>}
       </div>
       {cmp && <CandidatePanel a={cmp[0]} b={cmp[1]} base={base} onClose={() => setCmp(null)} onChanged={() => { setRes(null); setNb(null); refresh() }} />}
