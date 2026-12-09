@@ -55,12 +55,13 @@ export function renderRelations(root, g, opts) {
     relBtn = h('button', 'display:none;border:1px solid var(--border,#ccc);background:var(--surface,#fff);color:inherit;border-radius:4px;padding:1px 8px;cursor:pointer;font-size:12px', tools, '🔗 Highlight relation')
     relBtn.title = 'Show only the tables between the selected table and the found table'
     relBtn.onclick = toggleRel
+    if (mode === 'schema' && opts.onFindNeighbours) { search.style.display = 'none'; searchBtn.style.display = 'none' }          // the Find relationship / neighbour button replaces them
     searchBtn.title = mode === 'schema' ? 'Find the table (any table of the schema, also ones not drawn yet)' : 'Find a table in this diagram'
   }
   const btn = (t, tip, fn) => { const b = h('button', 'border:1px solid var(--border,#ccc);background:var(--surface,#fff);color:inherit;border-radius:4px;padding:1px 8px;cursor:pointer;font-size:12px', tools, t); b.title = tip; b.onclick = fn; return b }
   btn('−', 'Zoom out', () => setZoom(zoom / 1.2)); const zl = h('span', 'min-width:38px;text-align:center', tools); btn('+', 'Zoom in', () => setZoom(zoom * 1.2)); btn('Fit', 'Fit to window', fit); btn('100%', 'Actual size', () => setZoom(1))
   if (mode === 'schema') btn('Clear', 'Clear the selection', () => select(null))
-  if (opts.extraButtons && opts.extraButtons.length) { const row2 = h('div', 'display:flex;gap:6px;margin:2px 0 6px', root); opts.extraButtons.forEach(b => { const x = h('button', 'border:1px solid var(--border,#ccc);background:var(--surface,#fff);color:inherit;border-radius:4px;padding:1px 8px;cursor:pointer;font-size:12px', row2, b.label); x.title = b.title || ''; x.onclick = b.onClick }) }
+  if (opts.extraButtons && opts.extraButtons.length) { opts.extraButtons.forEach(b => { const x = h('button', 'border:1px solid var(--border,#ccc);background:var(--surface,#fff);color:inherit;border-radius:4px;padding:1px 8px;cursor:pointer;font-size:12px', tools, b.label); x.title = b.title || ''; x.onclick = b.onClick }) }
   const vp = h('div', 'flex:1;min-height:0;overflow:auto;border:1px solid var(--border,#ddd);border-radius:6px;position:relative;cursor:grab;background:var(--bg,transparent)', root)
   const spacer = h('div', 'position:relative', vp)
   const stage = h('div', 'position:absolute;left:0;top:0;transform-origin:0 0', spacer)
@@ -108,7 +109,7 @@ export function renderRelations(root, g, opts) {
   vp.addEventListener('wheel', e => { if (e.ctrlKey) { e.preventDefault(); setZoom(zoom * (e.deltaY < 0 ? 1.1 : 1 / 1.1)) } }, { passive: false })
 
   let dims = { W: 100, H: 100 }
-  function setZoom(z) { zoom = Math.max(0.1, Math.min(3, z)); stage.style.transform = `scale(${zoom})`; spacer.style.width = dims.W * zoom + 'px'; spacer.style.height = dims.H * zoom + 'px'; zl.textContent = Math.round(zoom * 100) + '%' }
+  function setZoom(z) { zoom = Math.max(0.1, Math.min(3, z)); stage.style.transform = `scale(${zoom})`; spacer.style.width = dims.W * zoom + 'px'; spacer.style.height = dims.H * zoom + 'px'; if (mode === 'schema') { spacer.style.marginLeft = Math.max(0, (vp.clientWidth - dims.W * zoom) / 2) + 'px'; spacer.style.marginTop = Math.max(0, (vp.clientHeight - dims.H * zoom) / 2) + 'px' }; zl.textContent = Math.round(zoom * 100) + '%' }
   function fit() { setZoom(Math.min(vp.clientWidth / dims.W, vp.clientHeight / dims.H, 1.2)) }
 
   const nemph = {}                                             // Ctrl+click / Ctrl+right-click: the step of one box on its own
