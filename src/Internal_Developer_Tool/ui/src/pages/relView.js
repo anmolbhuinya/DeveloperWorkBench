@@ -307,6 +307,7 @@ export function renderRelations(root, g, opts) {
       if (inf) p.setAttribute('stroke-dasharray', e.type === 'WEAK_INFERRED' ? '2 4' : '6 4')          // strong inferred: dashed, weak: dotted
       if (opts.onEdgeClick) { const hit = s('path', { d: geo.d, fill: 'none', stroke: 'transparent', 'stroke-width': 12 }, eg); hit.style.cursor = 'pointer'; hit.style.pointerEvents = 'stroke'; hit.addEventListener('click', ev => { ev.stopPropagation(); opts.onEdgeClick(e) }) }
       s('title', {}, p).textContent = e.label
+      if (e.vcolor) { const b = s('circle', { cx: geo.lx, cy: geo.ly, r: 5, fill: e.vcolor, stroke: '#fff', 'stroke-width': 1.5 }, eg); s('title', {}, b).textContent = e.vtitle || '' }       // path-validation badge: the line style keeps showing where the relationship comes from
       if (mode !== 'schema' || touch || opts.alwaysLabels) { const t = s('text', { x: geo.lx, y: geo.ly - 3, 'font-size': 9, 'text-anchor': 'middle', fill: dim ? '#b0bec5' : inf ? '#8e24aa' : '#78909c' }, eg); t.textContent = (inf ? '≈ ' : '') + (e.label.length > 38 ? e.label.slice(0, 37) + '…' : e.label) }
     })
   }

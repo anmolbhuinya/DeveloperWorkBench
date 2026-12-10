@@ -8,6 +8,7 @@ import os, re, json, time, heapq, threading, shutil, datetime as _dt
 from pathlib import Path
 import schema_inference as inf
 import p6spy_relations as p6
+import path_validation as pv
 
 CONFIG_NAME = "relationship_ranking_config.xlsx"
 SHEETS = ["RelationshipWeights", "RankingParameters", "ColumnExclusions", "TableExclusions", "ConfigurationMetadata"]
@@ -25,6 +26,8 @@ DEFAULTS = {
     "confirmed": [],
     "rejected": [],
     "p6spy": dict(p6.DEFAULT_SETTINGS),
+    "pv_settings": pv.default_settings(),
+    "pv_weights": pv.default_weights(),
 }
 INFERRED_TYPES = ("STRONG_INFERRED", "WEAK_INFERRED", "VALIDATED_INFERRED")
 EVIDENCE_TYPES = [e["type"] for e in inf.DEFAULT_EVIDENCE]
@@ -104,6 +107,11 @@ def _write_cfg(path, cfg, version, who="DWB"):
     for k, v, d in (("AutomaticMonitoring", "TRUE" if p6c["auto"] else "FALSE", "Scan the P6Spy log in the background (default FALSE)"), ("LogDirectory", p6c["log_dir"], "Empty = the application's P6Spy logs folder"),
                     ("LogPattern", p6c["pattern"], "File name or wildcard, e.g. spy.log or spy.log*"), ("ScanIntervalSeconds", p6c["interval"], "Seconds between automatic scans"),
                     ("IncludeSqlObserved", "TRUE" if p6c["include"] else "FALSE", "Use SQL_OBSERVED relationships in pathfinding")): ws.append([k, v, d])
+    ws = wb.create_sheet("PathValidationSettings"); ws.append(["Parameter", "Value", "Description"])
+    pvs = pv.clean_settings(cfg.get("pv_settings"))
+    for k, d, _t, x in pv.SETTINGS: ws.append([k, ("TRUE" if pvs[k] else "FALSE") if isinstance(pvs[k], bool) else pvs[k], x])
+    ws = wb.create_sheet("PathValidationWeights"); ws.append(["Metric", "Weight", "Enabled", "Description"])
+    for r in pv.clean_weights(cfg.get("pv_weights")): ws.append([r["metric"], r["weight"], "TRUE" if r["enabled"] else "FALSE", r["description"]])
     ws = wb.create_sheet(SHEETS[4]); ws.append(["Key", "Value"])
     ws.append(["Version", version]); ws.append(["LastModified", _dt.datetime.now().isoformat(timespec="seconds")]); ws.append(["ModifiedBy", who])
     tmp = str(path) + ".tmp"
@@ -140,6 +148,13 @@ def _read_cfg(path):
             try: cfg["p6spy"] = p6.clean_settings({"auto": kv.get("AutomaticMonitoring", False), "log_dir": kv.get("LogDirectory") or "", "pattern": kv.get("LogPattern") or "spy.log",
                                                    "interval": kv.get("ScanIntervalSeconds", 60), "include": kv.get("IncludeSqlObserved", True)})
             except ValueError: pass
+        cfg["pv_settings"], cfg["pv_weights"] = pv.default_settings(), pv.default_weights()
+        try:
+            if "PathValidationSettings" in wb.sheetnames:                             # optional sheets: workbooks written by an earlier version still load
+                cfg["pv_settings"] = pv.clean_settings({str(r[0]).strip(): r[1] for r in wb["PathValidationSettings"].iter_rows(min_row=2, values_only=True) if r and r[0] and r[1] is not None})
+            if "PathValidationWeights" in wb.sheetnames:
+                cfg["pv_weights"] = pv.clean_weights([{"metric": r[0], "weight": r[1], "enabled": r[2], "description": r[3] or ""} for r in wb["PathValidationWeights"].iter_rows(min_row=2, values_only=True) if r and r[0]])
+        except ValueError: pass
         cfg["meta"] = {"version": int(float(meta.get("Version", 1) or 1)), "modified": str(meta.get("LastModified", "")), "by": str(meta.get("ModifiedBy", ""))}
         return cfg
     finally:
@@ -224,7 +239,7 @@ def copy_list(rows): return [dict(r) for r in rows]
 
 def _copy_defaults():
     return {"weights": dict(DEFAULTS["weights"]), "params": dict(DEFAULTS["params"]), "col_excl": list(DEFAULTS["col_excl"]), "tab_excl": list(DEFAULTS["tab_excl"]),
-            "naming": copy_list(DEFAULTS["naming"]), "inf_weights": copy_list(DEFAULTS["inf_weights"]), "conv_rules": copy_list(DEFAULTS["conv_rules"]), "confirmed": [], "rejected": [], "p6spy": dict(p6.DEFAULT_SETTINGS)}
+            "naming": copy_list(DEFAULTS["naming"]), "inf_weights": copy_list(DEFAULTS["inf_weights"]), "conv_rules": copy_list(DEFAULTS["conv_rules"]), "confirmed": [], "rejected": [], "p6spy": dict(p6.DEFAULT_SETTINGS), "pv_settings": pv.default_settings(), "pv_weights": pv.default_weights()}
 
 
 def load_config(base):
@@ -251,7 +266,7 @@ def save_config(base, cfg, who="DWB"):
     p = cfg_path(base)
     clean = {"weights": {}, "params": {}, "col_excl": [], "tab_excl": []}
     cur0 = load_config(base) if p.exists() else _copy_defaults()                             # a tab saves only its own section: the others keep their current values
-    cfg = dict({k: cur0[k] for k in ("weights", "params", "col_excl", "tab_excl", "p6spy")}, **cfg)
+    cfg = dict({k: cur0[k] for k in ("weights", "params", "col_excl", "tab_excl", "p6spy", "pv_settings", "pv_weights")}, **cfg)
     for k, v in (cfg.get("weights") or {}).items(): clean["weights"][str(k).strip().upper()] = _num(v, k)
     for k, v in (cfg.get("params") or {}).items(): clean["params"][str(k).strip().upper()] = _num(v, k)
     for k in DEFAULTS["weights"]: clean["weights"].setdefault(k, DEFAULTS["weights"][k])
@@ -268,6 +283,8 @@ def save_config(base, cfg, who="DWB"):
         ev[k].update(score=_score(r.get("score", 0), k), enabled=_truthy(r.get("enabled", True)), description=str(r.get("description", ev[k]["description"]))[:200])
     clean["inf_weights"] = [ev[t] for t in EVIDENCE_TYPES]
     clean["p6spy"] = p6.clean_settings(cfg.get("p6spy"))
+    clean["pv_settings"] = pv.clean_settings(cfg.get("pv_settings"))
+    clean["pv_weights"] = pv.clean_weights(cfg.get("pv_weights"))
     clean["conv_rules"], errs = inf.validate_conv_rules(cfg["conv_rules"] if "conv_rules" in cfg else cur["conv_rules"])
     if errs: raise ValueError("Datatype conversion rules: " + "; ".join(errs))
     for kind in ("confirmed", "rejected"):                                                   # managed through confirm_relationship / reject_relationship; a plain config save keeps them
@@ -371,6 +388,7 @@ class SchemaGraph:
         rules = cfg.get("naming", [])
         self.meta = meta
         self.rules = rules; self.obs_rev = None; self.obs_stats = None; self._obs_lock = threading.RLock(); self._obs_attached, self._obs_nodes = [], set()
+        self.paths = {}                                            # discovered paths by path_id (exact edges for Validate Path); dropped with the graph
         self.validation = {}                                       # data profiles by relationship id (dropped whenever the graph is rebuilt)
         fk_maps = set()
         for name, a, b, ac, bc in meta.fks:
@@ -570,6 +588,15 @@ def _obs_on(cfg): return bool((cfg.get("p6spy") or {}).get("include", True))
 def join_text(e): return join_condition(e, e["a"], e["b"], quote=False)
 
 
+def _register_path(graph, nodes, es):
+    """Remember the exact edges of a discovered path under its stable id, so path validation uses them and never rediscovers or substitutes edges."""
+    schema = nodes[0].split(".", 1)[0] if nodes else ""
+    pid = pv.path_fingerprint(es, schema)
+    graph.paths[pid] = {"tables": list(nodes), "edges": list(es), "schema": schema}
+    while len(graph.paths) > 3000: graph.paths.pop(next(iter(graph.paths)))
+    return pid
+
+
 def _edge_out(e):
     t = e["type"]
     out = {"id": e["id"], "from": e["a"], "to": e["b"], "type": t, "label": ", ".join(e["acols"]) + " → " + ", ".join(e["bcols"]),
@@ -630,7 +657,7 @@ def find(graph, tables, cfg, inferred=False, max_paths=None, depth=None, timeout
         res["status"] = st
         ranked = sorted(((graph.score(es, cfg), nodes, es) for nodes, es in paths), key=lambda x: (x[0]["total"], x[0]["hops"], x[0]["inferred_edges"], [e["id"] for e in x[2]]))
         for i, (sc, nodes, es) in enumerate(ranked):
-            res["paths"].append({"rank": i + 1, "score": sc, "tables": nodes, "edges": [_edge_out(e) for e in es], "sql": build_sql(nodes, es)})
+            res["paths"].append({"rank": i + 1, "score": sc, "tables": nodes, "edges": [_edge_out(e) for e in es], "sql": build_sql(nodes, es), "path_id": _register_path(graph, nodes, es)})
     else:                                                       # Steiner-tree approximation: MST over the shortest paths between terminals
         comps = {}
         for t in terms: comps.setdefault(graph.comp.get(t), []).append(t)
@@ -664,7 +691,7 @@ def find(graph, tables, cfg, inferred=False, max_paths=None, depth=None, timeout
                 for t in (e["a"], e["b"]):
                     if t not in ns: ns.append(t)
             sc = graph.score(es, cfg)
-            res["paths"].append({"rank": len(res["paths"]) + 1, "score": sc, "tables": ns, "edges": [_edge_out(e) for e in es], "sql": build_sql(ns, es), "approximate": True})
+            res["paths"].append({"rank": len(res["paths"]) + 1, "score": sc, "tables": ns, "edges": [_edge_out(e) for e in es], "sql": build_sql(ns, es), "approximate": True, "path_id": _register_path(graph, ns, es)})
     seen_e, ns = {}, []
     for pth in res["paths"]:
         for e in pth["edges"]: seen_e[e["id"]] = e
@@ -1116,6 +1143,99 @@ def register(app, get_conn, base_dir, apps_root=None, p6_logs=None, p6_pull=None
                 return jsonify({"ok": True, "config": c})
             return jsonify({"ok": True, "config": load_config(bp()), "defaults": DEFAULTS, "path": str(bp().resolve())})
         except ValueError as e: return err(e)
+        except Exception as e: return err(e)
+
+    # ---------------- Path validation API (Validate Path / Validate All Paths): server-side ids only, read-only Oracle SELECTs
+    PVJ = pv.Jobs()
+
+    def pv_store(): return pv.Store(bp().parent / "path_validation.sqlite")
+
+    def pv_conn_factory():
+        args = {k: v for k, v in request.args.items() if k == "vm_ip"}
+        def f():
+            with app.test_request_context("/", query_string=args): return get_conn()
+        return f
+
+    def pv_resolve(g, pid):
+        p = g.paths.get(str(pid))
+        if not p: raise ValueError("unknown path id - run Find Relationships again")
+        return p
+
+    def pv_item(g, cfg, store, pid):
+        """Stored result of one path as presented now (current weights / thresholds; stale reasons)."""
+        r = store.get(pid)
+        if not r: return {"path_id": pid, "state": "NOT_VALIDATED", "evidence": None, "stale": []}
+        p = g.paths.get(pid); sig = pv.meta_signature(g.meta, {t for e in p["edges"] for t in (e["a"], e["b"])}) if p else None
+        return pv.present(r, cfg["pv_settings"], cfg["pv_weights"], sig)
+
+    def pv_worker(g, cfg, store, factory, force, schema):
+        def work(pid, _a, cancel):
+            p = g.paths[pid]; st = cfg["pv_settings"]
+            if st["CACHE_VALIDATION_RESULTS"] and not force:
+                r = pv_item(g, cfg, store, pid)
+                if r["state"] != "NOT_VALIDATED" and not r["stale"] and r.get("execution") == "COMPLETED": r["cached"] = True; return r
+            r = pv.validate_path(factory, g, p["edges"], p["tables"], st, cfg["pv_weights"], cancel, schema)
+            if r["execution"] == "CANCELLED": return {"path_id": pid, "state": "NOT_VALIDATED", "execution": "CANCELLED", "evidence": "INCONCLUSIVE"}
+            try: store.put(r)
+            except Exception as e: r["persist_error"] = "result could not be stored: %s" % str(e)[:120]
+            r["stale"] = []; return r
+        return work
+
+    def pv_start(ids, force):
+        (g, _w), cfg = graph(); st = cfg["pv_settings"]
+        if not st["VALIDATION_ENABLED"]: raise ValueError("path validation is disabled in the Path validation configuration")
+        ids = [str(i) for i in ids][: st["MAX_PATHS_TO_VALIDATE"]]
+        if not ids: raise ValueError("no paths to validate")
+        for i in ids: pv_resolve(g, i)
+        schema = ident(request.args.get("schema") or (request.get_json(silent=True) or {}).get("schema", ""))
+        return PVJ.start([(i, None) for i in ids], pv_worker(g, cfg, pv_store(), pv_conn_factory(), force, schema), st["MAX_CONCURRENT_VALIDATIONS"]), ids
+
+    @app.route("/api/schema/relationships/validate-path", methods=["POST"])
+    def api_schema_pv_path():
+        try:
+            b = request.get_json(silent=True) or {}
+            jid, ids = pv_start([b.get("path_id")], bool(b.get("force")))
+            return jsonify({"ok": True, "job": jid, "path_ids": ids})
+        except Exception as e: return err(e)
+
+    @app.route("/api/schema/relationships/validate-all", methods=["POST"])
+    def api_schema_pv_all():
+        try:
+            b = request.get_json(silent=True) or {}; all_ids = [str(i) for i in (b.get("path_ids") or [])]
+            jid, ids = pv_start(all_ids, bool(b.get("force")))
+            return jsonify({"ok": True, "job": jid, "path_ids": ids, "not_started": all_ids[len(ids):]})
+        except Exception as e: return err(e)
+
+    @app.route("/api/schema/relationships/validation-status", methods=["GET"])
+    def api_schema_pv_status():
+        try:
+            d = PVJ.get(request.args.get("job", ""))
+            if d is None: raise ValueError("unknown validation job")
+            return jsonify(dict(d, ok=True))
+        except Exception as e: return err(e)
+
+    @app.route("/api/schema/relationships/validation-cancel", methods=["POST"])
+    def api_schema_pv_cancel():
+        try: return jsonify({"ok": PVJ.cancel((request.get_json(silent=True) or {}).get("job", ""))})
+        except Exception as e: return err(e)
+
+    @app.route("/api/schema/relationships/validation-results", methods=["GET"])
+    def api_schema_pv_results():
+        try:
+            (g, _w), cfg = graph(); st = pv_store()
+            ids = [i for i in (request.args.get("path_ids") or "").split(",") if i][:200]
+            return jsonify({"ok": True, "results": [pv_item(g, cfg, st, i) for i in ids]})
+        except Exception as e: return err(e)
+
+    @app.route("/api/schema/validation/config", methods=["GET", "PUT"])
+    def api_schema_pv_cfg():
+        try:
+            if request.method == "PUT":
+                b = request.get_json(silent=True) or {}
+                body = {k: b[k] for k in ("pv_settings", "pv_weights") if k in b}
+                c = save_config(bp(), body)
+                return jsonify({"ok": True, "settings": c["pv_settings"], "weights": c["pv_weights"]})
+            c = load_config(bp()); return jsonify({"ok": True, "settings": c["pv_settings"], "weights": c["pv_weights"], "defaults": {"settings": pv.default_settings(), "weights": pv.default_weights()}})
         except Exception as e: return err(e)
 
     # ---------------- P6Spy ingestion API
