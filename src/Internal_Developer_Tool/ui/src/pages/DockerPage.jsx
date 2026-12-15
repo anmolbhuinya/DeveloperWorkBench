@@ -107,6 +107,14 @@ export default function DockerPage() {
     return () => clearInterval(id)
   }, [])
 
+  // Docker Desktop started / stopped (from here or outside DWB): refresh the containers panel
+  const prevDocker = useRef(null)
+  useEffect(() => {
+    if (dockerRunning === null) return
+    if (prevDocker.current !== null && prevDocker.current !== dockerRunning) setContainersRefreshKey(k => k + 1)
+    prevDocker.current = dockerRunning
+  }, [dockerRunning])
+
   const runCmd = async (cmd, project = null) => {
     setRunning(cmd); setOutput(null)
     const body = project ? { cmd, project } : { cmd }
