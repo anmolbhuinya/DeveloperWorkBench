@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import SqlQueryPanel from '../components/SqlQueryPanel'
 import ConfirmDialog from '../components/ConfirmDialog'
 import { useGridView, SortableTh, FilterRow, RowMenu, RelationsModal, TableRelationsModal, SchemaRelationsModal } from './ResultTools'
+import ServerLogView from './ServerLogView'
 import { ConfigureModal, KarafRightPanel, GpRunPanel, ColoredTerminal, AiDevCard } from './LocalAppShared'
 import RuntimePropsManager from './RuntimePropsManager'
 import CertificateManager from './CertificateManager'
@@ -2758,8 +2759,7 @@ function TomcatServerLogsTab({ base, query = '', followFast, opOutput, opKind, o
           {copied ? '✓ Copied' : 'Copy'}
         </button>
       </div>
-      <ColoredTerminal output={shown || ' '} termRef={termRef} maxHeight={480} fontSize={12}
-        style={{ minHeight: 200, fontFamily: '"Cascadia Code","Fira Mono","Consolas",monospace', lineHeight: 1.65, padding: '12px 14px' }} />
+      <ServerLogView text={shown} storageKey={`tomcat:${base}`} exportName="tomcat-server-log" height={480} running={!paused} />
     </div>
     </div>
   )

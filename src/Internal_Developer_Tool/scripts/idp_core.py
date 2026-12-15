@@ -39120,6 +39120,52 @@ sys.exit(out.channel.recv_exit_status())
         return jsonify({"ok": True, "methods": uniq, "changed_methods": changed,
                         "class_changed": ("new" if ch["whole"] else "modified") if ch else ""})
 
+    @app.route("/api/it/<scope>/<app_name>/open", methods=["POST"])
+    def api_it_open(scope, app_name):
+        """Open an IT class (at its test method) in IntelliJ IDEA or Notepad. Local source only; the file must be a .java inside the project."""
+        import glob as _glob, shutil as _shutil
+        if scope == "remote":
+            return jsonify({"ok": False, "error": "The source is on the VM - open it from a local checkout."})
+        body = request.get_json(silent=True) or {}
+        rel, method, tool = str(body.get("path") or ""), str(body.get("method") or ""), str(body.get("tool") or "")
+        src = _it_srcdir(app_name)
+        if not src or not Path(src).exists():
+            return jsonify({"ok": False, "error": "Project source folder not found."})
+        f = (Path(src) / rel).resolve()
+        try:
+            f.relative_to(Path(src).resolve())
+        except ValueError:
+            return jsonify({"ok": False, "error": "Invalid path"}), 400
+        if not f.is_file() or f.suffix != ".java":
+            return jsonify({"ok": False, "error": "File not found"}), 404
+        line = 0
+        if method and _jre.match(r"^\w+$", method):
+            for i, ln in enumerate(f.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                if _jre.search(r"\bvoid\s+" + method + r"\s*\(", ln):
+                    line = i; break
+        flags = 0x08000000 if sys.platform == "win32" else 0
+        try:
+            if tool == "notepad":
+                subprocess.Popen(["notepad.exe", str(f)], creationflags=flags)
+            elif tool == "intellij":
+                exe = _read_local_tool("intellij_exe")
+                if not exe or not Path(exe).exists():
+                    exe = _shutil.which("idea64") or _shutil.which("idea") or ""
+                if not exe or not Path(exe).exists():
+                    for pf in (r"C:\Program Files (x86)\JetBrains", r"C:\Program Files\JetBrains"):
+                        m = sorted(_glob.glob(pf + r"\IntelliJ IDEA*\bin\idea64.exe"))
+                        if m:
+                            exe = m[-1]; break
+                if not exe or not Path(exe).exists():
+                    return jsonify({"ok": False, "error": "IntelliJ IDEA not found. Add intellij_exe to the 'Local Tools' sheet of app_config.xlsx."})
+                args = [exe, src] + (["--line", str(line)] if line else []) + [str(f)]
+                subprocess.Popen(args, creationflags=flags)
+            else:
+                return jsonify({"ok": False, "error": "Unknown tool"}), 400
+            return jsonify({"ok": True, "line": line})
+        except Exception as e:
+            return jsonify({"ok": False, "error": str(e)})
+
     @app.route("/api/it/<scope>/<app_name>/run", methods=["POST"])
     def api_it_run(scope, app_name):
         body   = request.get_json() or {}

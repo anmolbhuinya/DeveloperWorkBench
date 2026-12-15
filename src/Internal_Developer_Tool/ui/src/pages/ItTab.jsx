@@ -200,6 +200,14 @@ export default function ItTab({ appName, scope = 'local', vmIp = '' }) {
     } catch (e) { setErr(String(e)) }
   }
 
+  async function openIt(tool, c, method) {
+    setErr('')
+    try {
+      const d = await (await fetch(`${API}/open`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: c.path, method: method || '', tool }) })).json()
+      if (!d.ok) setErr(d.error || 'Could not open the file')
+    } catch (e) { setErr(String(e)) }
+  }
+
   const [copied, setCopied] = useState(false)
   async function copyLog() {
     const text = term?.text || ''
@@ -370,6 +378,7 @@ export default function ItTab({ appName, scope = 'local', vmIp = '' }) {
                   <div style={{ fontWeight: 600, fontSize: 13, flex: 1, minWidth: 0, wordBreak: 'break-all' }}>{selected.cls}</div>
                   <button onClick={() => run(selected)} disabled={running} style={btn(true, running)}>▶ Run class</button>
                   <button onClick={() => run(selected, '', true)} disabled={running} title={cfg?.debug_note || 'Run with the debug parameter'} style={btn(false, running)}>🐞 Debug class</button>
+                  {scope !== 'remote' && <><button onClick={() => openIt('intellij', selected)} title="Open this IT class in IntelliJ IDEA" style={btn(false)}>IntelliJ</button><button onClick={() => openIt('notepad', selected)} title="Open this IT class in Notepad" style={btn(false)}>Notepad</button></>}
                 </div>
                 <div style={{ fontSize: 10.5, color: 'var(--text-muted)', fontFamily: 'monospace', margin: '2px 0 8px' }}>mvn test -Dtest={selected.cls} · {selected.module}{scope === 'remote' ? ' · on the VM' : ''}</div>
                 <input value={mq} onChange={e => setMq(e.target.value)} placeholder="Filter methods…" style={{ width: '100%', boxSizing: 'border-box' }} />
@@ -385,6 +394,7 @@ export default function ItTab({ appName, scope = 'local', vmIp = '' }) {
                     {changedMeths.includes(m) && <span style={{ fontSize: 9.5, fontWeight: 700, color: '#E65100' }}>{selected?.changed === 'new' ? 'NEW' : 'CHANGED'}</span>}
                     <button onClick={() => run(selected, m)} disabled={running} style={btn(false, running)}>▶ Run</button>
                     <button onClick={() => run(selected, m, true)} disabled={running} title={cfg?.debug_note || 'Run with the debug parameter'} style={btn(false, running)}>🐞 Debug</button>
+                    {scope !== 'remote' && <><button onClick={() => openIt('intellij', selected, m)} title="Open this test method in IntelliJ IDEA" style={btn(false)}>IntelliJ</button><button onClick={() => openIt('notepad', selected, m)} title="Open the class in Notepad" style={btn(false)}>Notepad</button></>}
                   </div>
                 ))}
                 {methLoading && (
@@ -414,7 +424,7 @@ export default function ItTab({ appName, scope = 'local', vmIp = '' }) {
                 style={{ fontSize: 11, padding: '3px 12px', borderRadius: 6, background: 'none', border: '1px solid var(--border)', cursor: 'pointer', color: 'var(--text-muted)' }}>✕ Close</button>
             </span>
           </div>
-          <ItLogView text={term.text} running={running} watches={watches} saveWatches={saveWatches} btn={btn} termRef={termRef} />
+          <ItLogView exportName={(tgt && tgt[1] ? tgt[1] + (tgt[2] ? '-' + tgt[2] : '') : 'it') + '-log'} text={term.text} running={running} watches={watches} saveWatches={saveWatches} btn={btn} termRef={termRef} />
         </div>
       )}
     </div>
