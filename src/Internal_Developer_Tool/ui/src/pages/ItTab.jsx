@@ -233,7 +233,11 @@ export default function ItTab({ appName, scope = 'local', vmIp = '' }) {
     color: disabled ? 'var(--text-muted)' : primary ? '#fff' : '#1565C0',
     border: primary && !disabled ? 'none' : '1px solid var(--border)',
   })
-  const stColor = term?.state === 'done' ? '#2E7D32' : term?.state === 'running' ? '#1565C0' : '#B71C1C'
+  const stColor = term?.state === 'done' ? '#2E7D32' : term?.state === 'running' ? '#1565C0' : term?.state === 'aborted' ? '#E65100' : '#B71C1C'
+  const stBg = { '#2E7D32': 'rgba(46,125,50,0.16)', '#1565C0': 'rgba(21,101,192,0.14)', '#E65100': 'rgba(230,81,0,0.16)', '#B71C1C': 'rgba(183,28,28,0.16)' }[stColor]
+  // status colour of the class / method that was last run (the target is read from the job label "running Cls#method")
+  const tgt = (term?.label || '').match(/^(?:running|debugging) ([^#\s]+)(?:#(.+))?$/)
+  const stFor = (cls, m) => term && tgt && tgt[1] === cls && (m === undefined || !tgt[2] || tgt[2] === m) ? stColor : null
   const stTitle = !term ? '' : term.state === 'running' ? `Maven is ${term.label}…` : term.state === 'done' ? `✅ Passed: ${term.label}`
     : term.state === 'aborted' ? '⛔ Aborted' : `❌ Failed: ${term.label}`
 
@@ -339,8 +343,8 @@ export default function ItTab({ appName, scope = 'local', vmIp = '' }) {
             {classes.map(c => (
               <div key={c.path} onClick={() => selectClass(c)}
                 style={{ padding: '6px 12px', cursor: 'pointer', borderBottom: '1px solid var(--border)', fontSize: 12,
-                  background: exactCls(c) ? 'rgba(0,150,136,0.20)' : selected?.path === c.path ? 'rgba(25,118,210,0.10)' : 'transparent',
-                  borderLeft: exactCls(c) ? '4px solid #00897B' : '4px solid transparent' }}>
+                  background: stFor(c.cls) ? stBg : exactCls(c) ? 'rgba(0,150,136,0.20)' : selected?.path === c.path ? 'rgba(25,118,210,0.10)' : 'transparent',
+                  borderLeft: stFor(c.cls) ? `4px solid ${stColor}` : exactCls(c) ? '4px solid #00897B' : '4px solid transparent' }}>
                 <div style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
                   {c.cls}
                   {exactCls(c) && <span style={{ fontSize: 9.5, fontWeight: 700, padding: '1px 7px', borderRadius: 8, background: '#00897B', color: '#fff' }}>EXACT MATCH</span>}
@@ -374,9 +378,9 @@ export default function ItTab({ appName, scope = 'local', vmIp = '' }) {
               <div style={{ maxHeight: 380, overflow: 'auto' }}>
                 {shownMethods.map(m => (
                   <div key={m} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '5px 12px', borderBottom: '1px solid var(--border)', fontSize: 12,
-                    background: exactMeth(m) ? 'rgba(0,150,136,0.20)' : changedMeths.includes(m) ? 'rgba(255,193,7,0.18)' : 'transparent',
-                    borderLeft: exactMeth(m) ? '4px solid #00897B' : changedMeths.includes(m) ? '3px solid #FFA000' : '3px solid transparent' }}>
-                    <span style={{ flex: 1, fontFamily: 'monospace', wordBreak: 'break-all', fontWeight: changedMeths.includes(m) || exactMeth(m) ? 700 : 400 }}>{m}</span>
+                    background: stFor(selected.cls, m) ? stBg : exactMeth(m) ? 'rgba(0,150,136,0.20)' : changedMeths.includes(m) ? 'rgba(255,193,7,0.18)' : 'transparent',
+                    borderLeft: stFor(selected.cls, m) ? `4px solid ${stColor}` : exactMeth(m) ? '4px solid #00897B' : changedMeths.includes(m) ? '3px solid #FFA000' : '3px solid transparent' }}>
+                    <span style={{ flex: 1, fontFamily: 'monospace', wordBreak: 'break-all', fontWeight: changedMeths.includes(m) || exactMeth(m) ? 700 : 400 }}>{m}</span>{stFor(selected.cls, m) && <span style={{ fontSize: 9.5, fontWeight: 700, padding: '1px 7px', borderRadius: 8, background: stColor, color: '#fff' }}>{{ '#1565C0': 'RUNNING', '#2E7D32': 'SUCCESS', '#E65100': 'ABORTED', '#B71C1C': 'FAILURE' }[stColor]}</span>}
                     {exactMeth(m) && <span style={{ fontSize: 9.5, fontWeight: 700, padding: '1px 7px', borderRadius: 8, background: '#00897B', color: '#fff' }}>EXACT MATCH</span>}
                     {changedMeths.includes(m) && <span style={{ fontSize: 9.5, fontWeight: 700, color: '#E65100' }}>{selected?.changed === 'new' ? 'NEW' : 'CHANGED'}</span>}
                     <button onClick={() => run(selected, m)} disabled={running} style={btn(false, running)}>▶ Run</button>
@@ -397,7 +401,7 @@ export default function ItTab({ appName, scope = 'local', vmIp = '' }) {
 
       {term && (
         <div style={{ marginTop: 14, border: `1px solid ${stColor}`, borderRadius: 8, overflow: 'hidden' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 12px', background: 'var(--surface2)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 12px', background: stBg }}>
             {running && <span className="spinner" style={{ width: 14, height: 14, borderWidth: 2, borderColor: stColor, borderTopColor: 'transparent' }} />}
             <span style={{ fontWeight: 600, fontSize: 13, color: stColor }}>{stTitle}</span>
             <span style={{ marginLeft: 'auto', display: 'flex', gap: 8 }}>
