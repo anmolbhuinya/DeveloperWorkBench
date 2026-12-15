@@ -3,6 +3,7 @@ import SqlQueryPanel from '../components/SqlQueryPanel'
 import ConfirmDialog from '../components/ConfirmDialog'
 import { useGridView, SortableTh, FilterRow, RowMenu, RelationsModal, TableRelationsModal, SchemaRelationsModal } from './ResultTools'
 import ServerLogView from './ServerLogView'
+import { downloadText, stamp } from './ItLogView'
 import { ConfigureModal, KarafRightPanel, GpRunPanel, ColoredTerminal, AiDevCard } from './LocalAppShared'
 import RuntimePropsManager from './RuntimePropsManager'
 import CertificateManager from './CertificateManager'
@@ -2758,6 +2759,8 @@ function TomcatServerLogsTab({ base, query = '', followFast, opOutput, opKind, o
           style={{ background: 'none', border: '1px solid #444', borderRadius: 4, cursor: 'pointer', color: copied ? '#4caf50' : '#888', fontSize: 11, padding: '1px 7px', lineHeight: 1.6 }}>
           {copied ? '✓ Copied' : 'Copy'}
         </button>
+        <button onClick={() => downloadText(`tomcat-server-log-${stamp()}.log`, shown || '')} disabled={!shown} title="Save the whole log as a .log file"
+          style={{ background: 'none', border: '1px solid #444', borderRadius: 4, cursor: 'pointer', color: '#888', fontSize: 11, padding: '1px 7px', lineHeight: 1.6 }}>⬇ Export</button>
       </div>
       <ServerLogView text={shown} storageKey={`tomcat:${base}`} exportName="tomcat-server-log" height={480} running={!paused} />
     </div>

@@ -13,7 +13,7 @@ const LEVELS = [
   [/\bDEBUG\b|\bTRACE\b/, '#6e7681'],
   [/\[INFO\] (?:Running|---|Building)/, '#79c0ff'],
 ]
-const lineColor = t => { for (const [re, c] of LEVELS) if (re.test(t)) return c; return '#c9d1d9' }
+const baseColor = t => { for (const [re, c] of LEVELS) if (re.test(t)) return c; return null }
 const WATCH_COLORS = ['#f0c674', '#7ee787', '#d2a8ff', '#ffa657', '#79c0ff', '#ff9bce']
 
 // highlighted segments: needles = [{ s, mc, color }]
@@ -40,7 +40,8 @@ function paint(text, needles) {
   return out
 }
 
-const Line = React.memo(function Line({ n, text, needles, state }) {
+const Line = React.memo(function Line({ n, text, needles, state, extra }) {
+  const lineColor = t => baseColor(t) || (extra && extra(t)) || '#c9d1d9'
   return (
     <div id={`itl-${n}`} style={{ display: 'flex', gap: 8, color: lineColor(text), background: state === 2 ? 'rgba(240,198,116,0.35)' : state === 1 ? 'rgba(88,166,255,0.22)' : undefined }}>
       <span style={{ flex: '0 0 46px', textAlign: 'right', color: '#484f58', userSelect: 'none' }}>{n}</span>
@@ -49,11 +50,11 @@ const Line = React.memo(function Line({ n, text, needles, state }) {
   )
 })
 
-const downloadText = (name, text) => {
+export const downloadText = (name, text) => {
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }))
   a.download = name; document.body.appendChild(a); a.click(); document.body.removeChild(a); setTimeout(() => URL.revokeObjectURL(a.href), 1000)
 }
-const stamp = () => new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19)
+export const stamp = () => new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19)
 
 const copyText = async text => {
   try { await navigator.clipboard.writeText(text) }
@@ -89,7 +90,7 @@ function Node({ node, color, depth, goTo, colorOf }) {
   )
 }
 
-export default function ItLogView({ text, running, watches, saveWatches, btn, termRef, exportName = 'it-log', emptyText, height = 340 }) {
+export default function ItLogView({ text, running, watches, saveWatches, btn, termRef, exportName = 'it-log', emptyText, height = 340, extraColor }) {
   const [tab, setTab] = useState('log')
   const [sq, setSq] = useState('')                 // log search
   const [sCase, setSCase] = useState(false)
@@ -164,7 +165,6 @@ export default function ItLogView({ text, running, watches, saveWatches, btn, te
             <label style={{ fontSize: 11, color: '#8b949e', display: 'flex', alignItems: 'center', gap: 3, cursor: 'pointer' }}><input type="checkbox" checked={sCase} onChange={e => setSCase(e.target.checked)} /> Match case</label>
             <button onClick={() => step(-1)} disabled={!hits.length} style={{ ...btn(false, !hits.length), padding: '1px 8px' }} title="Previous (Shift+Enter)">▲</button>
             <button onClick={() => step(1)} disabled={!hits.length} style={{ ...btn(false, !hits.length), padding: '1px 8px' }} title="Next (Enter)">▼</button>
-            <button onClick={() => downloadText(`${exportName}-${stamp()}.log`, text || '')} disabled={!text} style={{ ...btn(false, !text), padding: '1px 8px' }} title="Save the whole log as a .log file">⬇ Export</button>
             <span style={{ fontSize: 11, color: '#8b949e' }}>{sq.trim() ? (hits.length ? `${cur + 1} of ${hits.length} line${hits.length === 1 ? '' : 's'}` : 'No match') : `${lines.length} lines`}</span>
             <span style={{ marginLeft: 'auto', fontSize: 10.5, display: 'flex', gap: 8 }}>
               <span style={{ color: '#ff7b72' }}>■ error / fail</span><span style={{ color: '#e3b341' }}>■ warn</span><span style={{ color: '#3fb950' }}>■ success</span><span style={{ color: '#79c0ff' }}>■ phase</span><span style={{ color: '#c9d1d9' }}>■ info</span><span style={{ color: '#6e7681' }}>■ debug / stack</span>
@@ -172,7 +172,7 @@ export default function ItLogView({ text, running, watches, saveWatches, btn, te
           </div>
           <div ref={box} onScroll={onScroll} style={{ padding: 12, color: '#c9d1d9', fontSize: 11.5, lineHeight: 1.45, height, overflow: 'auto', fontFamily: 'monospace' }}>
             {!text ? emptyText || 'Starting Maven…' : lines.map((l, i) => (
-              <Line key={i} n={i + 1} text={l} needles={needles} state={flash === i + 1 ? 2 : hits[cur] === i + 1 ? 1 : 0} />
+              <Line key={i} n={i + 1} text={l} needles={needles} extra={extraColor} state={flash === i + 1 ? 2 : hits[cur] === i + 1 ? 1 : 0} />
             ))}
           </div>
         </div>
