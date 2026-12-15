@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
-import ItLogView from './ItLogView'
+import ItLogView, { downloadText, stamp } from './ItLogView'
 
 const JOB_API = '/api/project-management/sonar-report'
 
@@ -386,15 +386,16 @@ export default function ItTab({ appName, scope = 'local', vmIp = '' }) {
               </div>
               <div style={{ maxHeight: 380, overflow: 'auto' }}>
                 {shownMethods.map(m => (
-                  <div key={m} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '5px 12px', borderBottom: '1px solid var(--border)', fontSize: 12,
+                  <div key={m} style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '5px 12px', borderBottom: '1px solid var(--border)', fontSize: 12,
                     background: stFor(selected.cls, m) ? stBg : exactMeth(m) ? 'rgba(0,150,136,0.20)' : changedMeths.includes(m) ? 'rgba(255,193,7,0.18)' : 'transparent',
                     borderLeft: stFor(selected.cls, m) ? `4px solid ${stColor}` : exactMeth(m) ? '4px solid #00897B' : changedMeths.includes(m) ? '3px solid #FFA000' : '3px solid transparent' }}>
-                    <span style={{ flex: 1, fontFamily: 'monospace', wordBreak: 'break-all', fontWeight: changedMeths.includes(m) || exactMeth(m) ? 700 : 400 }}>{m}</span>{stFor(selected.cls, m) && <span style={{ fontSize: 9.5, fontWeight: 700, padding: '1px 7px', borderRadius: 8, background: stColor, color: '#fff' }}>{{ '#1565C0': 'RUNNING', '#2E7D32': 'SUCCESS', '#E65100': 'ABORTED', '#B71C1C': 'FAILURE' }[stColor]}</span>}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}><span style={{ flex: 1, fontFamily: 'monospace', wordBreak: 'break-all', fontWeight: changedMeths.includes(m) || exactMeth(m) ? 700 : 400 }}>{m}</span>{stFor(selected.cls, m) && <span style={{ fontSize: 9.5, fontWeight: 700, padding: '1px 7px', borderRadius: 8, background: stColor, color: '#fff' }}>{{ '#1565C0': 'RUNNING', '#2E7D32': 'SUCCESS', '#E65100': 'ABORTED', '#B71C1C': 'FAILURE' }[stColor]}</span>}
                     {exactMeth(m) && <span style={{ fontSize: 9.5, fontWeight: 700, padding: '1px 7px', borderRadius: 8, background: '#00897B', color: '#fff' }}>EXACT MATCH</span>}
-                    {changedMeths.includes(m) && <span style={{ fontSize: 9.5, fontWeight: 700, color: '#E65100' }}>{selected?.changed === 'new' ? 'NEW' : 'CHANGED'}</span>}
+                    {changedMeths.includes(m) && <span style={{ fontSize: 9.5, fontWeight: 700, color: '#E65100' }}>{selected?.changed === 'new' ? 'NEW' : 'CHANGED'}</span>}</div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                     <button onClick={() => run(selected, m)} disabled={running} style={btn(false, running)}>▶ Run</button>
                     <button onClick={() => run(selected, m, true)} disabled={running} title={cfg?.debug_note || 'Run with the debug parameter'} style={btn(false, running)}>🐞 Debug</button>
-                    {scope !== 'remote' && <><button onClick={() => openIt('intellij', selected, m)} title="Open this test method in IntelliJ IDEA" style={btn(false)}>IntelliJ</button><button onClick={() => openIt('notepad', selected, m)} title="Open the class in Notepad" style={btn(false)}>Notepad</button></>}
+                    {scope !== 'remote' && <><button onClick={() => openIt('intellij', selected, m)} title="Open this test method in IntelliJ IDEA" style={btn(false)}>IntelliJ</button><button onClick={() => openIt('notepad', selected, m)} title="Open the class in Notepad" style={btn(false)}>Notepad</button></>}</div>
                   </div>
                 ))}
                 {methLoading && (
@@ -419,6 +420,8 @@ export default function ItTab({ appName, scope = 'local', vmIp = '' }) {
                 style={{ fontSize: 11, padding: '3px 12px', borderRadius: 6, background: 'none', border: '1px solid var(--border)', cursor: 'pointer', color: 'var(--text-muted)' }}>
                 {copied ? '✓ Copied' : '⧉ Copy'}
               </button>
+              <button onClick={() => downloadText(`${(tgt && tgt[1] ? tgt[1] + (tgt[2] ? '-' + tgt[2] : '') : 'it')}-log-${stamp()}.log`, term.text || '')} disabled={!term.text} title="Save the whole log as a .log file"
+                style={{ fontSize: 11, padding: '3px 12px', borderRadius: 6, background: 'none', border: '1px solid var(--border)', cursor: 'pointer', color: 'var(--text-muted)' }}>⬇ Export</button>
               {running && <button onClick={abort} style={{ fontSize: 11, fontWeight: 600, padding: '3px 12px', borderRadius: 6, background: '#B71C1C', color: '#fff', border: 'none', cursor: 'pointer' }}>■ Abort</button>}
               <button onClick={closeTerm} title={running ? 'Hide the log - the test keeps running' : 'Close'}
                 style={{ fontSize: 11, padding: '3px 12px', borderRadius: 6, background: 'none', border: '1px solid var(--border)', cursor: 'pointer', color: 'var(--text-muted)' }}>✕ Close</button>
