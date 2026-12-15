@@ -6,6 +6,8 @@ const LEVELS = [
   [/\bBUILD FAILURE\b|\bFATAL\b|\bSEVERE\b|\bERROR\b|Exception\b|Caused by:|\bFAIL(?:ED|URE)?\b/, '#ff7b72'],
   [/Tests run:.*(?:Failures: [1-9]|Errors: [1-9])/, '#ff7b72'],
   [/\bWARN(?:ING)?\b/, '#e3b341'],
+  [/Server startup in|started successfully|Deployment of .* has finished|\bStarted\b.* in [\d.]+ seconds/i, '#3fb950'],
+  [/\b(?:Stopping|Stopped|Destroying|shutdown)\b/i, '#ffa657'],
   [/\bBUILD SUCCESS\b|Tests run:/, '#3fb950'],
   [/^\s+at\s|\.\.\. \d+ more/, '#8b949e'],
   [/\bDEBUG\b|\bTRACE\b/, '#6e7681'],
@@ -47,6 +49,12 @@ const Line = React.memo(function Line({ n, text, needles, state }) {
   )
 })
 
+const downloadText = (name, text) => {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }))
+  a.download = name; document.body.appendChild(a); a.click(); document.body.removeChild(a); setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+}
+const stamp = () => new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19)
+
 const copyText = async text => {
   try { await navigator.clipboard.writeText(text) }
   catch { const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy') } catch { /* ignore */ } document.body.removeChild(ta) }
@@ -81,7 +89,7 @@ function Node({ node, color, depth, goTo, colorOf }) {
   )
 }
 
-export default function ItLogView({ text, running, watches, saveWatches, btn, termRef }) {
+export default function ItLogView({ text, running, watches, saveWatches, btn, termRef, exportName = 'it-log', emptyText, height = 340 }) {
   const [tab, setTab] = useState('log')
   const [sq, setSq] = useState('')                 // log search
   const [sCase, setSCase] = useState(false)
@@ -156,13 +164,14 @@ export default function ItLogView({ text, running, watches, saveWatches, btn, te
             <label style={{ fontSize: 11, color: '#8b949e', display: 'flex', alignItems: 'center', gap: 3, cursor: 'pointer' }}><input type="checkbox" checked={sCase} onChange={e => setSCase(e.target.checked)} /> Match case</label>
             <button onClick={() => step(-1)} disabled={!hits.length} style={{ ...btn(false, !hits.length), padding: '1px 8px' }} title="Previous (Shift+Enter)">▲</button>
             <button onClick={() => step(1)} disabled={!hits.length} style={{ ...btn(false, !hits.length), padding: '1px 8px' }} title="Next (Enter)">▼</button>
+            <button onClick={() => downloadText(`${exportName}-${stamp()}.log`, text || '')} disabled={!text} style={{ ...btn(false, !text), padding: '1px 8px' }} title="Save the whole log as a .log file">⬇ Export</button>
             <span style={{ fontSize: 11, color: '#8b949e' }}>{sq.trim() ? (hits.length ? `${cur + 1} of ${hits.length} line${hits.length === 1 ? '' : 's'}` : 'No match') : `${lines.length} lines`}</span>
             <span style={{ marginLeft: 'auto', fontSize: 10.5, display: 'flex', gap: 8 }}>
               <span style={{ color: '#ff7b72' }}>■ error / fail</span><span style={{ color: '#e3b341' }}>■ warn</span><span style={{ color: '#3fb950' }}>■ success</span><span style={{ color: '#79c0ff' }}>■ phase</span><span style={{ color: '#c9d1d9' }}>■ info</span><span style={{ color: '#6e7681' }}>■ debug / stack</span>
             </span>
           </div>
-          <div ref={box} onScroll={onScroll} style={{ padding: 12, color: '#c9d1d9', fontSize: 11.5, lineHeight: 1.45, height: 340, overflow: 'auto', fontFamily: 'monospace' }}>
-            {!text ? 'Starting Maven…' : lines.map((l, i) => (
+          <div ref={box} onScroll={onScroll} style={{ padding: 12, color: '#c9d1d9', fontSize: 11.5, lineHeight: 1.45, height, overflow: 'auto', fontFamily: 'monospace' }}>
+            {!text ? emptyText || 'Starting Maven…' : lines.map((l, i) => (
               <Line key={i} n={i + 1} text={l} needles={needles} state={flash === i + 1 ? 2 : hits[cur] === i + 1 ? 1 : 0} />
             ))}
           </div>
@@ -176,6 +185,7 @@ export default function ItLogView({ text, running, watches, saveWatches, btn, te
               style={{ ...field, flex: '1 1 320px', minWidth: 220, fontFamily: 'monospace' }} />
             <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}><input type="checkbox" checked={wCase} onChange={e => setWCase(e.target.checked)} /> Match case</label>
             <button onClick={addWatch} disabled={!wText.trim()} style={btn(true, !wText.trim())}>+ Add</button>
+            {totalRecords > 0 && <button onClick={() => downloadText(`${exportName}-watched-${stamp()}.txt`, trees.flatMap(t => ['# ' + t.w.text, ...t.records.map(r => recordText(r))]).join('\n\n'))} style={btn(false)}>⬇ Export matches</button>}
             {totalRecords > 0 && <button onClick={() => copyText(trees.flatMap(t => t.records.map(r => recordText(r))).join('\n\n'))} style={btn(false)}>⧉ Copy all</button>}
           </div>
           <div style={{ fontSize: 10.5, color: '#8b949e', marginBottom: 10, lineHeight: 1.6 }}>
