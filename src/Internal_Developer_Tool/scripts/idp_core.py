@@ -34853,24 +34853,30 @@ sys.exit(out.channel.recv_exit_status())
         for r in range(2, ws.max_row + 1):
             k = (str(ws.cell(r, 1).value or "").strip(), str(ws.cell(r, 2).value or "").strip())
             if k[0] or k[1]: have[k] = r
-        if "Sprint Board" in wb.sheetnames:
-            sb = wb["Sprint Board"]; sh = [str(c.value or "").strip() for c in sb[1]]
+        import re as _rj
+        _jid = lambda v: (_rj.search(r"[A-Za-z][A-Za-z0-9]+-\d+", str(v or "")) or [""])[0].upper()          # a cell may hold the whole link: keep the ticket id only
+        for sname in ("Sprint Board", "Adhoc Task"):
+            if sname not in wb.sheetnames: continue
+            sb = wb[sname]; sh = [str(c.value or "").strip() for c in sb[1]]
             ci = {n: sh.index(n) for n in ("JIRA ID", "Story", "Developer", "QA") if n in sh}
             for row in sb.iter_rows(min_row=2, values_only=True):
-                jira = str(row[ci["JIRA ID"]] or "").strip() if "JIRA ID" in ci else ""
-                if not jira: continue
+                jira = _jid(row[ci["JIRA ID"]]) if "JIRA ID" in ci else ""
                 story = str(row[ci["Story"]] or "").strip() if "Story" in ci else ""
                 for col, role in (("Developer", "Dev"), ("QA", "QA")):
                     who = str(row[ci[col]] or "").strip() if col in ci else ""
-                    if not who: continue
+                    if not who: continue                                                  # every Dev / QA of the sprint gets a row, with or without a ticket
                     key = ("%s (%s)" % (who, role), jira)
                     if key not in have:
                         ws.append([key[0], jira, story]); have[key] = ws.max_row; changed = True
+        has_tix = {k[0] for k in have if k[1]}
+        for k, r in list(have.items()):                                                   # a person who has tickets does not also need an empty "no ticket" row unless it holds entries
+            if not k[1] and k[0] in has_tix and not any(ws.cell(r, 4 + n).value for n in range(len(days))): have.pop(k); ws.cell(r, 1).value = None; ws.cell(r, 2).value = None; ws.cell(r, 3).value = None; changed = True
         rows = []
         for r in range(2, ws.max_row + 1):
             if not (ws.cell(r, 1).value or ws.cell(r, 2).value): continue
             rows.append({"row": r, "person": str(ws.cell(r, 1).value or ""), "jira": str(ws.cell(r, 2).value or ""), "story": str(ws.cell(r, 3).value or ""),
                          "cells": {d: str(ws.cell(r, 4 + i).value or "") for i, d in enumerate(days)}})
+        rows.sort(key=lambda x: (1 if x["person"].endswith("(QA)") else 0, x["person"].lower(), x["jira"]))
         if changed and write:
             wb.save(str(target))
         wb.close()
@@ -34899,6 +34905,8 @@ sys.exit(out.channel.recv_exit_status())
             wb = _x.load_workbook(str(target))
             ws = wb[_DS_SHEET]
             hdr = [str(c.value) if c.value is not None else "" for c in ws[1]]
+            if day != __import__("datetime").date.today().isoformat():
+                wb.close(); return jsonify({"ok": False, "error": "Only today's status can be updated"})
             if r < 2 or r > ws.max_row or day not in hdr[3:]:
                 wb.close(); return jsonify({"ok": False, "error": "Invalid row or date"})
             ws.cell(r, hdr.index(day) + 1).value = text or None

@@ -510,20 +510,20 @@ function PrReviewsPanel({ file, sprintJiras = [], autoSync = false, onAutoSynced
 
 // Sprint Board > Daily Status View: Dev / QA x story x working day, kept in the "Daily Status" sheet of the sprint workbook
 function DailyStatusPanel({ file, jiraUrlFn }) {
-  const [data, setData] = useState(null), [err, setErr] = useState(''), [q, setQ] = useState(''), [saving, setSaving] = useState({}), [failed, setFailed] = useState({})
+  const [data, setData] = useState(null), [err, setErr] = useState(''), [q, setQ] = useState(''), [edit, setEdit] = useState(null), [draft, setDraft] = useState(''), [busy, setBusy] = useState(false), [saveErr, setSaveErr] = useState('')
   const today = new Date().toISOString().slice(0, 10)
   useEffect(() => {
     setData(null); setErr('')
     fetch(`/api/project-management/sprint/daily-status?file=${encodeURIComponent(file)}`).then(r => r.json()).then(d => d.ok ? setData(d) : setErr(d.error)).catch(() => setErr('Request failed'))
   }, [file])
-  const save = async (r, day, text) => {
-    if ((r.cells[day] || '') === text) return
-    const k = r.row + '|' + day
-    setSaving(s => ({ ...s, [k]: true })); setFailed(f => ({ ...f, [k]: false }))
-    const d = await fetch('/api/project-management/sprint/daily-status/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file, row: r.row, date: day, text }) }).then(x => x.json()).catch(() => ({ ok: false }))
-    setSaving(s => ({ ...s, [k]: false }))
-    if (d.ok) setData(dt => ({ ...dt, rows: dt.rows.map(x => x.row === r.row ? { ...x, cells: { ...x.cells, [day]: text } } : x) }))
-    else setFailed(f => ({ ...f, [k]: true }))
+  const open = (r, day) => { setEdit({ r, day }); setDraft(r.cells[day] || ''); setSaveErr('') }
+  const save = async () => {
+    const { r, day } = edit
+    setBusy(true); setSaveErr('')
+    const d = await fetch('/api/project-management/sprint/daily-status/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file, row: r.row, date: day, text: draft }) }).then(x => x.json()).catch(() => ({ ok: false, error: 'Request failed' }))
+    setBusy(false)
+    if (d.ok) { setData(dt => ({ ...dt, rows: dt.rows.map(x => x.row === r.row ? { ...x, cells: { ...x.cells, [day]: draft } } : x) })); setEdit(null) }
+    else setSaveErr(d.error || 'Not saved')
   }
   if (err) return <div style={{ color: '#c62828', fontSize: 13 }}>{err}</div>
   if (!data) return <div style={{ padding: 32, textAlign: 'center' }}><span className="spinner" /></div>
@@ -534,7 +534,7 @@ function DailyStatusPanel({ file, jiraUrlFn }) {
     <div>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8, flexWrap: 'wrap' }}>
         <input value={q} onChange={e => setQ(e.target.value)} placeholder="Filter by Dev/QA, JIRA or story…" style={{ fontSize: 12, padding: '4px 8px', width: 260 }} />
-        <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{rows.length} row(s) · {data.days.length} working days · saved to the sprint Excel file ("Daily Status" sheet) when you leave a cell</span>
+        <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{rows.length} row(s) · {data.days.length} working days · click a day to see / update the status (today can be edited) · saved to the sprint Excel file ("Daily Status" sheet)</span>
       </div>
       <div style={{ overflow: 'auto', maxHeight: '68vh', border: '1px solid var(--border)', borderRadius: 6 }}>
         <table style={{ borderCollapse: 'collapse', minWidth: '100%' }}>
@@ -546,19 +546,42 @@ function DailyStatusPanel({ file, jiraUrlFn }) {
             {rows.map(r => (
               <tr key={r.row}>
                 <td style={{ ...td, position: 'sticky', left: 0, background: 'var(--surface)', fontWeight: 600, zIndex: 1 }}>{r.person}</td>
-                <td style={td}>{r.jira && jiraUrlFn ? <a href={jiraUrlFn(r.jira)} target="_blank" rel="noreferrer">{r.jira}</a> : r.jira}</td>
+                <td style={td}>{r.jira && jiraUrlFn && jiraUrlFn(r.jira) ? <a href={jiraUrlFn(r.jira)} target="_blank" rel="noreferrer">{r.jira}</a> : r.jira}</td>
                 <td style={td}>{r.story}</td>
-                {data.days.map(d => { const k = r.row + '|' + d; return (
-                  <td key={d} style={{ ...td, padding: 2, background: d === today ? 'rgba(37,99,235,0.06)' : undefined }}>
-                    <textarea defaultValue={r.cells[d] || ''} rows={2} onBlur={e => save(r, d, e.target.value)} title={failed[k] ? 'Not saved - try again' : ''}
-                      style={{ width: '100%', boxSizing: 'border-box', fontSize: 11.5, resize: 'vertical', background: 'transparent', color: 'var(--text)', border: `1px solid ${failed[k] ? '#c62828' : saving[k] ? '#2563eb' : 'var(--border)'}`, borderRadius: 4 }} />
-                  </td>) })}
+                {data.days.map(d => (
+                  <td key={d} onClick={() => open(r, d)} title="Click to view / update" style={{ ...td, cursor: 'pointer', background: d === today ? 'rgba(37,99,235,0.06)' : undefined, whiteSpace: 'pre-wrap', maxWidth: 220 }}>
+                    <div style={{ display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden', minHeight: '1.4em', wordBreak: 'break-word' }}>{r.cells[d] || ''}</div>
+                  </td>))}
               </tr>
             ))}
             {rows.length === 0 && <tr><td colSpan={3 + data.days.length} style={{ ...td, color: 'var(--text-muted)' }}>No Sprint Board stories with a Developer or QA yet.</td></tr>}
           </tbody>
         </table>
       </div>
+      {edit && (() => {
+        const { r, day } = edit, idx = data.days.indexOf(day), prev = idx > 0 ? data.days[idx - 1] : null, canEdit = day === today
+        const fmt = d => new Date(d + 'T00:00:00').toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'short', day: 'numeric' })
+        return (
+          <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)', zIndex: 3300, display: 'flex', alignItems: 'center', justifyContent: 'center' }} onClick={() => !busy && setEdit(null)}>
+            <div onClick={e => e.stopPropagation()} style={{ width: 560, maxWidth: '94vw', background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 8, padding: 16, boxShadow: '0 8px 30px rgba(0,0,0,0.4)' }}>
+              <div style={{ display: 'flex', alignItems: 'center' }}><b style={{ fontSize: 14 }}>{r.person}</b><button onClick={() => setEdit(null)} style={{ marginLeft: 'auto', border: 'none', background: 'none', cursor: 'pointer', color: 'var(--text)' }}>✕</button></div>
+              <div style={{ fontSize: 12, color: 'var(--text-muted)', margin: '2px 0 10px' }}>{r.jira ? <>{jiraUrlFn && jiraUrlFn(r.jira) ? <a href={jiraUrlFn(r.jira)} target="_blank" rel="noreferrer">{r.jira}</a> : r.jira} · {r.story}</> : 'No JIRA ticket'}</div>
+              {prev && <div style={{ marginBottom: 10 }}>
+                <div style={{ fontSize: 11, fontWeight: 700, marginBottom: 3 }}>Previous working day · {fmt(prev)}</div>
+                <div style={{ whiteSpace: 'pre-wrap', fontSize: 12, padding: '6px 8px', border: '1px solid var(--border)', borderRadius: 4, background: 'var(--surface2)', minHeight: 40, maxHeight: 160, overflow: 'auto' }}>{r.cells[prev] || <span style={{ color: 'var(--text-muted)' }}>No status entered</span>}</div>
+              </div>}
+              <div style={{ fontSize: 11, fontWeight: 700, marginBottom: 3 }}>{day === today ? 'Today' : 'Day'} · {fmt(day)}</div>
+              <textarea value={draft} onChange={e => setDraft(e.target.value)} readOnly={!canEdit} rows={6} autoFocus={canEdit} placeholder={canEdit ? 'What are you working on today?' : ''}
+                style={{ width: '100%', boxSizing: 'border-box', fontSize: 12, background: canEdit ? 'transparent' : 'var(--surface2)', color: 'var(--text)', border: '1px solid var(--border)', borderRadius: 4 }} />
+              {!canEdit && <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>Only today's status can be updated.</div>}
+              {saveErr && <div style={{ color: '#c62828', fontSize: 12, marginTop: 4 }}>{saveErr}</div>}
+              <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 10 }}>
+                <button className="btn btn-sm" onClick={() => setEdit(null)} disabled={busy}>{canEdit ? 'Cancel' : 'Close'}</button>
+                {canEdit && <button className="btn btn-sm btn-primary" onClick={save} disabled={busy || draft === (r.cells[day] || '')}>{busy ? 'Saving…' : 'Save'}</button>}
+              </div>
+            </div>
+          </div>)
+      })()}
     </div>
   )
 }
