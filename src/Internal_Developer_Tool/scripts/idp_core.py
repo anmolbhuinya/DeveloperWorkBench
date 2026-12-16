@@ -34811,6 +34811,102 @@ sys.exit(out.channel.recv_exit_status())
         except Exception as e:
             return jsonify({"ok": False, "error": str(e)})
 
+    # ---- Daily Status view: one row per Dev / QA per story, one column per working day of the sprint ("Daily Status" sheet of the sprint workbook)
+    _DS_SHEET = "Daily Status"
+
+    def _ds_days(target):
+        """Working days (Mon-Fri) of the sprint: end date from the file name, start date from the Rules.xlsx sprint length."""
+        import re as _r, datetime as _d
+        m = _r.search(r"(\d{4}-\d{2}-\d{2})", target.stem)
+        end = _d.date.fromisoformat(m.group(1)) if m else _d.date.today()
+        sprint_len, start_n, end_n = 2, 0, 4
+        try:
+            import openpyxl as _x
+            _day = {"monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3, "friday": 4, "saturday": 5, "sunday": 6}
+            wb = _x.load_workbook(str(SPRINT_ROOT / "Rules.xlsx"), read_only=True, data_only=True)
+            rules = {str(r[0]).strip(): r[1] for r in wb["Sprint"].iter_rows(min_row=2, values_only=True) if r and r[0] and r[1] is not None}
+            wb.close()
+            sprint_len = int(rules.get("Sprint Length", 2)); start_n = _day.get(str(rules.get("Start Date", "")).strip().lower(), 0); end_n = _day.get(str(rules.get("End Date", "")).strip().lower(), 4)
+        except Exception:
+            pass
+        start = end - _d.timedelta(days=7 * sprint_len + (end_n - start_n))
+        if start > end:
+            start = end - _d.timedelta(days=13)
+        days, d = [], start
+        while d <= end:
+            if d.weekday() < 5:
+                days.append(d.isoformat())
+            d += _d.timedelta(days=1)
+        return days
+
+    def _ds_load(target, write=True):
+        """-> (days, rows[{person, jira, story, cells{date: text}}]); creates the sheet and adds a row for every Dev / QA of every Sprint Board story."""
+        import openpyxl as _x
+        wb = _x.load_workbook(str(target))
+        changed = False
+        if _DS_SHEET not in wb.sheetnames:
+            ws = wb.create_sheet(_DS_SHEET); ws.append(["Dev/QA", "JIRA ID", "Story"] + _ds_days(target)); changed = True
+        ws = wb[_DS_SHEET]
+        hdr = [str(c.value) if c.value is not None else "" for c in ws[1]]
+        days = [h for h in hdr[3:] if h]
+        have = {}
+        for r in range(2, ws.max_row + 1):
+            k = (str(ws.cell(r, 1).value or "").strip(), str(ws.cell(r, 2).value or "").strip())
+            if k[0] or k[1]: have[k] = r
+        if "Sprint Board" in wb.sheetnames:
+            sb = wb["Sprint Board"]; sh = [str(c.value or "").strip() for c in sb[1]]
+            ci = {n: sh.index(n) for n in ("JIRA ID", "Story", "Developer", "QA") if n in sh}
+            for row in sb.iter_rows(min_row=2, values_only=True):
+                jira = str(row[ci["JIRA ID"]] or "").strip() if "JIRA ID" in ci else ""
+                if not jira: continue
+                story = str(row[ci["Story"]] or "").strip() if "Story" in ci else ""
+                for col, role in (("Developer", "Dev"), ("QA", "QA")):
+                    who = str(row[ci[col]] or "").strip() if col in ci else ""
+                    if not who: continue
+                    key = ("%s (%s)" % (who, role), jira)
+                    if key not in have:
+                        ws.append([key[0], jira, story]); have[key] = ws.max_row; changed = True
+        rows = []
+        for r in range(2, ws.max_row + 1):
+            if not (ws.cell(r, 1).value or ws.cell(r, 2).value): continue
+            rows.append({"row": r, "person": str(ws.cell(r, 1).value or ""), "jira": str(ws.cell(r, 2).value or ""), "story": str(ws.cell(r, 3).value or ""),
+                         "cells": {d: str(ws.cell(r, 4 + i).value or "") for i, d in enumerate(days)}})
+        if changed and write:
+            wb.save(str(target))
+        wb.close()
+        return days, rows
+
+    @app.route("/api/project-management/sprint/daily-status", methods=["GET"])
+    def api_tm_sprint_daily_status():
+        target = _sprint_team_path(request.args.get("file", "").strip())
+        if not target.exists():
+            return jsonify({"ok": False, "error": "Sprint file not found"})
+        try:
+            days, rows = _ds_load(target)
+            return jsonify({"ok": True, "days": days, "rows": rows})
+        except Exception as e:
+            return jsonify({"ok": False, "error": str(e)})
+
+    @app.route("/api/project-management/sprint/daily-status/save", methods=["POST"])
+    def api_tm_sprint_daily_status_save():
+        import openpyxl as _x
+        b = request.get_json(silent=True) or {}
+        target = _sprint_team_path(str(b.get("file") or "").strip())
+        if not target.exists():
+            return jsonify({"ok": False, "error": "Sprint file not found"})
+        try:
+            r, day, text = int(b.get("row")), str(b.get("date") or ""), str(b.get("text") or "")[:2000]
+            wb = _x.load_workbook(str(target))
+            ws = wb[_DS_SHEET]
+            hdr = [str(c.value) if c.value is not None else "" for c in ws[1]]
+            if r < 2 or r > ws.max_row or day not in hdr[3:]:
+                wb.close(); return jsonify({"ok": False, "error": "Invalid row or date"})
+            ws.cell(r, hdr.index(day) + 1).value = text or None
+            wb.save(str(target)); wb.close()
+            return jsonify({"ok": True})
+        except Exception as e:
+            return jsonify({"ok": False, "error": str(e)})
+
     @app.route("/api/project-management/sprint/open", methods=["POST"])
     def api_tm_sprint_open():
         import subprocess as _sp

@@ -508,10 +508,66 @@ function PrReviewsPanel({ file, sprintJiras = [], autoSync = false, onAutoSynced
   )
 }
 
+// Sprint Board > Daily Status View: Dev / QA x story x working day, kept in the "Daily Status" sheet of the sprint workbook
+function DailyStatusPanel({ file, jiraUrlFn }) {
+  const [data, setData] = useState(null), [err, setErr] = useState(''), [q, setQ] = useState(''), [saving, setSaving] = useState({}), [failed, setFailed] = useState({})
+  const today = new Date().toISOString().slice(0, 10)
+  useEffect(() => {
+    setData(null); setErr('')
+    fetch(`/api/project-management/sprint/daily-status?file=${encodeURIComponent(file)}`).then(r => r.json()).then(d => d.ok ? setData(d) : setErr(d.error)).catch(() => setErr('Request failed'))
+  }, [file])
+  const save = async (r, day, text) => {
+    if ((r.cells[day] || '') === text) return
+    const k = r.row + '|' + day
+    setSaving(s => ({ ...s, [k]: true })); setFailed(f => ({ ...f, [k]: false }))
+    const d = await fetch('/api/project-management/sprint/daily-status/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file, row: r.row, date: day, text }) }).then(x => x.json()).catch(() => ({ ok: false }))
+    setSaving(s => ({ ...s, [k]: false }))
+    if (d.ok) setData(dt => ({ ...dt, rows: dt.rows.map(x => x.row === r.row ? { ...x, cells: { ...x.cells, [day]: text } } : x) }))
+    else setFailed(f => ({ ...f, [k]: true }))
+  }
+  if (err) return <div style={{ color: '#c62828', fontSize: 13 }}>{err}</div>
+  if (!data) return <div style={{ padding: 32, textAlign: 'center' }}><span className="spinner" /></div>
+  const rows = data.rows.filter(r => !q.trim() || (r.person + ' ' + r.jira + ' ' + r.story).toLowerCase().includes(q.trim().toLowerCase()))
+  const th = { padding: '6px 8px', textAlign: 'left', whiteSpace: 'nowrap', background: 'var(--surface)', borderBottom: '2px solid var(--border)', position: 'sticky', top: 0, zIndex: 2, fontSize: 11 }
+  const td = { padding: '4px 8px', borderBottom: '1px solid var(--border)', verticalAlign: 'top', fontSize: 12 }
+  return (
+    <div>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8, flexWrap: 'wrap' }}>
+        <input value={q} onChange={e => setQ(e.target.value)} placeholder="Filter by Dev/QA, JIRA or story…" style={{ fontSize: 12, padding: '4px 8px', width: 260 }} />
+        <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{rows.length} row(s) · {data.days.length} working days · saved to the sprint Excel file ("Daily Status" sheet) when you leave a cell</span>
+      </div>
+      <div style={{ overflow: 'auto', maxHeight: '68vh', border: '1px solid var(--border)', borderRadius: 6 }}>
+        <table style={{ borderCollapse: 'collapse', minWidth: '100%' }}>
+          <thead><tr>
+            <th style={{ ...th, left: 0, zIndex: 3, minWidth: 130 }}>Dev/QA</th><th style={{ ...th, minWidth: 90 }}>JIRA</th><th style={{ ...th, minWidth: 200 }}>Story</th>
+            {data.days.map(d => <th key={d} style={{ ...th, minWidth: 150, background: d === today ? 'rgba(37,99,235,0.18)' : 'var(--surface)' }}>{new Date(d + 'T00:00:00').toLocaleDateString(undefined, { weekday: 'short' })} {d.slice(5)}</th>)}
+          </tr></thead>
+          <tbody>
+            {rows.map(r => (
+              <tr key={r.row}>
+                <td style={{ ...td, position: 'sticky', left: 0, background: 'var(--surface)', fontWeight: 600, zIndex: 1 }}>{r.person}</td>
+                <td style={td}>{r.jira && jiraUrlFn ? <a href={jiraUrlFn(r.jira)} target="_blank" rel="noreferrer">{r.jira}</a> : r.jira}</td>
+                <td style={td}>{r.story}</td>
+                {data.days.map(d => { const k = r.row + '|' + d; return (
+                  <td key={d} style={{ ...td, padding: 2, background: d === today ? 'rgba(37,99,235,0.06)' : undefined }}>
+                    <textarea defaultValue={r.cells[d] || ''} rows={2} onBlur={e => save(r, d, e.target.value)} title={failed[k] ? 'Not saved - try again' : ''}
+                      style={{ width: '100%', boxSizing: 'border-box', fontSize: 11.5, resize: 'vertical', background: 'transparent', color: 'var(--text)', border: `1px solid ${failed[k] ? '#c62828' : saving[k] ? '#2563eb' : 'var(--border)'}`, borderRadius: 4 }} />
+                  </td>) })}
+              </tr>
+            ))}
+            {rows.length === 0 && <tr><td colSpan={3 + data.days.length} style={{ ...td, color: 'var(--text-muted)' }}>No Sprint Board stories with a Developer or QA yet.</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+}
+
 function SprintDetail({ sprint: sprintProp, onBack, onRename }) {
   const navigate = useNavigate()
   const [file, setFile]         = useState(sprintProp.file)
   const [activeTab, setActiveTab] = useState(sprintProp._openTab || 'My Task')
+  const [boardView, setBoardView] = useState('sprint')   // Sprint Board: 'sprint' (default) | 'daily'
   const [highlightJira, setHighlightJira] = useState((sprintProp._highlightJira || '').toUpperCase())
   const highlightRowRef = useRef(null)
   const [tabRows, setTabRows]   = useState({})   // {tab: string[][]}
@@ -2209,11 +2265,20 @@ function SprintDetail({ sprint: sprintProp, onBack, onRename }) {
 
       {activeTab === 'PR Reviews' && <PrReviewsPanel file={file} autoSync={!!sprintProp._autoSync} onAutoSynced={() => { sprintProp._autoSync = false }}sprintJiras={((tabRows['Sprint Board'] || []).map(r => ((r[(tabCols['Sprint Board'] || []).indexOf('JIRA ID')] || '').match(/[A-Za-z][A-Za-z0-9]+-\d+/) || [''])[0].toUpperCase()).filter(Boolean))} />}
 
+      {activeTab === 'Sprint Board' && !loading && !loadErr && (
+        <div style={{ display: 'flex', gap: 2, borderBottom: '1px solid var(--border)', marginBottom: 10 }}>
+          {[['sprint', 'Sprint View'], ['daily', 'Daily Status View']].map(([k, l]) => (
+            <button key={k} onClick={() => setBoardView(k)} style={{ padding: '5px 16px', fontSize: 12, cursor: 'pointer', background: 'none', border: 'none', fontWeight: boardView === k ? 700 : 500, color: boardView === k ? 'var(--primary, #1565c0)' : 'var(--text-muted)', borderBottom: boardView === k ? '2px solid var(--primary, #1565c0)' : '2px solid transparent', marginBottom: -1 }}>{l}</button>
+          ))}
+        </div>
+      )}
+      {activeTab === 'Sprint Board' && boardView === 'daily' && !loading && !loadErr && <DailyStatusPanel file={file} jiraUrlFn={jiraUrl} />}
+
       {loading ? (
         <div style={{ padding: 32, textAlign: 'center' }}><span className="spinner" /></div>
       ) : loadErr ? (
         <div style={{ color: '#c62828', fontSize: 13 }}>{loadErr}</div>
-      ) : activeTab === DEV_BW_TAB || activeTab === SPRINT_LOG_TAB || activeTab === SPRINT_SUMMARY_TAB || activeTab === PROJECT_SUMMARY_TAB || activeTab === TASKS_TAB || activeTab === 'PR Reviews' ? null : (
+      ) : activeTab === DEV_BW_TAB || activeTab === SPRINT_LOG_TAB || activeTab === SPRINT_SUMMARY_TAB || activeTab === PROJECT_SUMMARY_TAB || activeTab === TASKS_TAB || activeTab === 'PR Reviews' || (activeTab === 'Sprint Board' && boardView === 'daily') ? null : (
         <div>
           {/* Adhoc Task count bar */}
           {activeTab === 'Adhoc Task' && (
