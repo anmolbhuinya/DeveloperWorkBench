@@ -166,6 +166,15 @@ const TYPE_META = {
   'Feature':     { symbol: '✨', bg: '#f3e5f5', color: '#6a1b9a', border: '#ce93d8' },
 }
 
+// JIRA ID cell: the ticket text itself is the link (like the Daily Status View); double-click it to edit the ID
+function JiraCell({ value, link, onChange, onBlur, style }) {
+  const [editing, setEditing] = useState(false)
+  if (!link || editing) return <input value={value} autoFocus={editing} onChange={e => onChange(e.target.value)} style={style}
+    onFocus={e => e.target.style.background = 'rgba(25,118,210,0.06)'} onBlur={e => { e.target.style.background = 'transparent'; setEditing(false); onBlur && onBlur() }} />
+  return <a href={link} target="_blank" rel="noreferrer" onDoubleClick={e => { e.preventDefault(); setEditing(true) }} title="Open in JIRA (double-click to edit)"
+    style={{ ...style, display: 'block', flex: 1, textDecoration: 'none', color: 'var(--primary,#1976d2)', cursor: 'pointer', boxSizing: 'border-box' }}>{value}</a>
+}
+
 function TypeBadge({ type }) {
   if (!type) return null
   const m = TYPE_META[type] || { symbol: '◆', bg: 'var(--surface)', color: 'var(--text-muted)', border: 'var(--border)' }
@@ -510,43 +519,56 @@ function PrReviewsPanel({ file, sprintJiras = [], autoSync = false, onAutoSynced
 
 // Sprint Board > Daily Status View: Dev / QA x story x working day, kept in the "Daily Status" sheet of the sprint workbook
 function DailyStatusPanel({ file, jiraUrlFn }) {
-  const [data, setData] = useState(null), [err, setErr] = useState(''), [q, setQ] = useState(''), [edit, setEdit] = useState(null), [draft, setDraft] = useState(''), [busy, setBusy] = useState(false), [saveErr, setSaveErr] = useState('')
+  const API = '/api/project-management/sprint/daily-status'
+  const [data, setData] = useState(null), [err, setErr] = useState(''), [q, setQ] = useState(''), [edit, setEdit] = useState(null), [draft, setDraft] = useState('')
+  const [fj, setFj] = useState(''), [fs, setFs] = useState(''), [fn, setFn] = useState(''), [fr, setFr] = useState('Dev'), [busy, setBusy] = useState(false), [delRow, setDelRow] = useState(null), [full, setFull] = useState(false), [saveErr, setSaveErr] = useState('')
   const today = new Date().toISOString().slice(0, 10)
-  useEffect(() => {
-    setData(null); setErr('')
-    fetch(`/api/project-management/sprint/daily-status?file=${encodeURIComponent(file)}`).then(r => r.json()).then(d => d.ok ? setData(d) : setErr(d.error)).catch(() => setErr('Request failed'))
-  }, [file])
-  const open = (r, day) => { setEdit({ r, day }); setDraft(r.cells[day] || ''); setSaveErr('') }
+  const post = (path, body) => fetch(`${API}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file, ...body }) }).then(x => x.json()).catch(() => ({ ok: false, error: 'Request failed' }))
+  const load = () => fetch(`${API}?file=${encodeURIComponent(file)}`).then(r => r.json()).then(d => d.ok ? setData(d) : setErr(d.error)).catch(() => setErr('Request failed'))
+  useEffect(() => { setData(null); setErr(''); load() }, [file])
+  const open = (r, day) => { setFull(true); setEdit({ r, day }); setDraft(r.cells[day] || ''); setFj(r.jira); setFs(r.story); setSaveErr('') }
+  const openAdd = () => { setFull(false); setEdit({ add: true }); setFn(''); setFr('Dev'); setFj(''); setFs(''); setSaveErr('') }
+  const done = async d => { setBusy(false); if (d.ok) { setEdit(null); await load() } else setSaveErr(d.error || 'Not saved') }
   const save = async () => {
-    const { r, day } = edit
     setBusy(true); setSaveErr('')
-    const d = await fetch('/api/project-management/sprint/daily-status/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file, row: r.row, date: day, text: draft }) }).then(x => x.json()).catch(() => ({ ok: false, error: 'Request failed' }))
-    setBusy(false)
-    if (d.ok) { setData(dt => ({ ...dt, rows: dt.rows.map(x => x.row === r.row ? { ...x, cells: { ...x.cells, [day]: draft } } : x) })); setEdit(null) }
-    else setSaveErr(d.error || 'Not saved')
+    if (edit.add) return done(await post('/row/add', { name: fn, role: fr, jira: fj, story: fs }))
+    const { r, day } = edit
+    if (fj.trim() !== r.jira || fs.trim() !== r.story) { const u = await post('/row/update', { row: r.row, jira: fj, story: fs }); if (!u.ok) return done(u) }
+    if (day === today && draft !== (r.cells[day] || '')) { const d = await post('/save', { row: r.row, date: day, text: draft }); return done(d) }
+    done({ ok: true })
+  }
+  const del = async () => {
+    setBusy(true); const d = await post('/row/delete', { row: delRow.row }); setBusy(false)
+    if (d.ok) { setDelRow(null); await load() } else setSaveErr(d.error || 'Not deleted')
   }
   if (err) return <div style={{ color: '#c62828', fontSize: 13 }}>{err}</div>
   if (!data) return <div style={{ padding: 32, textAlign: 'center' }}><span className="spinner" /></div>
   const rows = data.rows.filter(r => !q.trim() || (r.person + ' ' + r.jira + ' ' + r.story).toLowerCase().includes(q.trim().toLowerCase()))
+  const people = [...new Set(data.rows.map(r => r.person.replace(/ \((Dev|QA)\)$/, '')))]
   const th = { padding: '6px 8px', textAlign: 'left', whiteSpace: 'nowrap', background: 'var(--surface)', borderBottom: '2px solid var(--border)', position: 'sticky', top: 0, zIndex: 2, fontSize: 11 }
   const td = { padding: '4px 8px', borderBottom: '1px solid var(--border)', verticalAlign: 'top', fontSize: 12 }
+  const inp = { width: '100%', boxSizing: 'border-box', fontSize: 12, padding: '4px 6px', background: 'transparent', color: 'var(--text)', border: '1px solid var(--border)', borderRadius: 4 }
+  const link = id => id && jiraUrlFn && jiraUrlFn(id) ? <a href={jiraUrlFn(id)} target="_blank" rel="noreferrer">{id}</a> : id
+  const fmt = d => new Date(d + 'T00:00:00').toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'short', day: 'numeric' })
   return (
     <div>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8, flexWrap: 'wrap' }}>
         <input value={q} onChange={e => setQ(e.target.value)} placeholder="Filter by Dev/QA, JIRA or story…" style={{ fontSize: 12, padding: '4px 8px', width: 260 }} />
-        <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{rows.length} row(s) · {data.days.length} working days · click a day to see / update the status (today can be edited) · saved to the sprint Excel file ("Daily Status" sheet)</span>
+        <button className="btn btn-sm btn-primary" onClick={openAdd}>+ Add row</button>
+        <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{rows.length} row(s) · {data.days.length} working days · click a day to view / update the status (today can be edited) · saved to the sprint Excel file ("Daily Status" sheet)</span>
       </div>
       <div style={{ overflow: 'auto', maxHeight: '68vh', border: '1px solid var(--border)', borderRadius: 6 }}>
         <table style={{ borderCollapse: 'collapse', minWidth: '100%' }}>
           <thead><tr>
-            <th style={{ ...th, left: 0, zIndex: 3, minWidth: 130 }}>Dev/QA</th><th style={{ ...th, minWidth: 90 }}>JIRA</th><th style={{ ...th, minWidth: 200 }}>Story</th>
+            <th style={{ ...th, left: 0, zIndex: 3, minWidth: 130 }}>Dev/QA</th><th style={{ ...th, minWidth: 30, width: 30 }}></th><th style={{ ...th, minWidth: 90 }}>JIRA</th><th style={{ ...th, minWidth: 200 }}>Story</th>
             {data.days.map(d => <th key={d} style={{ ...th, minWidth: 150, background: d === today ? 'rgba(37,99,235,0.18)' : 'var(--surface)' }}>{new Date(d + 'T00:00:00').toLocaleDateString(undefined, { weekday: 'short' })} {d.slice(5)}</th>)}
           </tr></thead>
           <tbody>
             {rows.map(r => (
               <tr key={r.row}>
                 <td style={{ ...td, position: 'sticky', left: 0, background: 'var(--surface)', fontWeight: 600, zIndex: 1 }}>{r.person}</td>
-                <td style={td}>{r.jira && jiraUrlFn && jiraUrlFn(r.jira) ? <a href={jiraUrlFn(r.jira)} target="_blank" rel="noreferrer">{r.jira}</a> : r.jira}</td>
+                <td style={{ ...td, textAlign: 'center' }}><button title="Delete row" onClick={() => { setSaveErr(''); setDelRow(r) }} style={{ border: 'none', background: 'none', cursor: 'pointer', color: '#c62828', fontSize: 13 }}>🗑</button></td>
+                <td style={td}>{link(r.jira)}</td>
                 <td style={td}>{r.story}</td>
                 {data.days.map(d => (
                   <td key={d} onClick={() => open(r, d)} title="Click to view / update" style={{ ...td, cursor: 'pointer', background: d === today ? 'rgba(37,99,235,0.06)' : undefined, whiteSpace: 'pre-wrap', maxWidth: 220 }}>
@@ -554,30 +576,56 @@ function DailyStatusPanel({ file, jiraUrlFn }) {
                   </td>))}
               </tr>
             ))}
-            {rows.length === 0 && <tr><td colSpan={3 + data.days.length} style={{ ...td, color: 'var(--text-muted)' }}>No Sprint Board stories with a Developer or QA yet.</td></tr>}
+            {rows.length === 0 && <tr><td colSpan={4 + data.days.length} style={{ ...td, color: 'var(--text-muted)' }}>No rows. Use + Add row.</td></tr>}
           </tbody>
         </table>
       </div>
+      {delRow && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)', zIndex: 3400, display: 'flex', alignItems: 'center', justifyContent: 'center' }} onClick={() => !busy && setDelRow(null)}>
+          <div onClick={e => e.stopPropagation()} style={{ width: 380, maxWidth: '92vw', background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 8, padding: 16, boxShadow: '0 8px 30px rgba(0,0,0,0.4)' }}>
+            <b style={{ fontSize: 14 }}>Delete row?</b>
+            <div style={{ fontSize: 12, margin: '10px 0', lineHeight: 1.5 }}>{delRow.person}{delRow.jira ? ' · ' + delRow.jira : ''}<br /><span style={{ color: 'var(--text-muted)' }}>Its daily status entries will be removed from the sheet.</span></div>
+            {saveErr && <div style={{ color: '#c62828', fontSize: 12, marginBottom: 6 }}>{saveErr}</div>}
+            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+              <button className="btn btn-sm" onClick={() => setDelRow(null)} disabled={busy}>Cancel</button>
+              <button className="btn btn-sm btn-primary" style={{ background: '#c62828', borderColor: '#c62828' }} onClick={del} disabled={busy}>{busy ? 'Deleting…' : 'Delete'}</button>
+            </div>
+          </div>
+        </div>)}
       {edit && (() => {
-        const { r, day } = edit, idx = data.days.indexOf(day), prev = idx > 0 ? data.days[idx - 1] : null, canEdit = day === today
-        const fmt = d => new Date(d + 'T00:00:00').toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'short', day: 'numeric' })
+        const add = !!edit.add, r = edit.r, day = edit.day
+        const idx = add ? -1 : data.days.indexOf(day), prev = idx > 0 ? data.days[idx - 1] : null, canEdit = !add && day === today
+        const changed = add || fj.trim() !== r.jira || fs.trim() !== r.story || (canEdit && draft !== (r.cells[day] || ''))
         return (
           <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)', zIndex: 3300, display: 'flex', alignItems: 'center', justifyContent: 'center' }} onClick={() => !busy && setEdit(null)}>
-            <div onClick={e => e.stopPropagation()} style={{ width: 560, maxWidth: '94vw', background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 8, padding: 16, boxShadow: '0 8px 30px rgba(0,0,0,0.4)' }}>
-              <div style={{ display: 'flex', alignItems: 'center' }}><b style={{ fontSize: 14 }}>{r.person}</b><button onClick={() => setEdit(null)} style={{ marginLeft: 'auto', border: 'none', background: 'none', cursor: 'pointer', color: 'var(--text)' }}>✕</button></div>
-              <div style={{ fontSize: 12, color: 'var(--text-muted)', margin: '2px 0 10px' }}>{r.jira ? <>{jiraUrlFn && jiraUrlFn(r.jira) ? <a href={jiraUrlFn(r.jira)} target="_blank" rel="noreferrer">{r.jira}</a> : r.jira} · {r.story}</> : 'No JIRA ticket'}</div>
-              {prev && <div style={{ marginBottom: 10 }}>
+            <div onClick={e => e.stopPropagation()} style={{ ...(full ? { width: '98vw', height: '96vh', maxHeight: '96vh' } : { width: 900, maxWidth: '94vw', maxHeight: '90vh', minHeight: add ? 0 : 520 }), display: 'flex', flexDirection: 'column', overflow: 'auto', background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 8, padding: 16, boxShadow: '0 8px 30px rgba(0,0,0,0.4)' }}>
+              <div style={{ display: 'flex', alignItems: 'center' }}><b style={{ fontSize: 14 }}>{add ? 'Add row' : r.person}</b><button onClick={() => setFull(f => !f)} title={full ? 'Back to standard size' : 'Full screen'} style={{ marginLeft: 'auto', border: 'none', background: 'none', cursor: 'pointer', color: 'var(--text)', fontSize: 15 }}>{full ? '🗗' : '⛶'}</button><button onClick={() => setEdit(null)} style={{ marginLeft: 8, border: 'none', background: 'none', cursor: 'pointer', color: 'var(--text)' }}>✕</button></div>
+              {add ? (
+                <div style={{ display: 'flex', gap: 8, margin: '10px 0 6px' }}>
+                  <input list="ds-people" value={fn} onChange={e => setFn(e.target.value)} placeholder="Developer / QA name" style={{ ...inp, flex: 1 }} autoFocus />
+                  <datalist id="ds-people">{people.map(p => <option key={p} value={p} />)}</datalist>
+                  <select value={fr} onChange={e => setFr(e.target.value)}><option>Dev</option><option>QA</option></select>
+                </div>) : null}
+              <div style={{ display: 'flex', gap: 8, margin: '8px 0' }}>
+                <label style={{ width: 170, fontSize: 11 }}>JIRA ticket {!add && fj && link(fj) && <span>· {link(fj)}</span>}
+                  <input value={fj} onChange={e => setFj(e.target.value)} placeholder="e.g. PAYOR-123" style={inp} /></label>
+                <label style={{ flex: 1, fontSize: 11 }}>Story<input value={fs} onChange={e => setFs(e.target.value)} style={inp} /></label>
+              </div>
+              {!add && prev && <div style={{ marginBottom: 10 }}>
                 <div style={{ fontSize: 11, fontWeight: 700, marginBottom: 3 }}>Previous working day · {fmt(prev)}</div>
-                <div style={{ whiteSpace: 'pre-wrap', fontSize: 12, padding: '6px 8px', border: '1px solid var(--border)', borderRadius: 4, background: 'var(--surface2)', minHeight: 40, maxHeight: 160, overflow: 'auto' }}>{r.cells[prev] || <span style={{ color: 'var(--text-muted)' }}>No status entered</span>}</div>
+                <div style={{ whiteSpace: 'pre-wrap', fontSize: 12, padding: '6px 8px', border: '1px solid var(--border)', borderRadius: 4, background: 'var(--surface2)', minHeight: 60, maxHeight: full ? '30vh' : 200, overflow: 'auto' }}>{r.cells[prev] || <span style={{ color: 'var(--text-muted)' }}>No status entered</span>}</div>
               </div>}
-              <div style={{ fontSize: 11, fontWeight: 700, marginBottom: 3 }}>{day === today ? 'Today' : 'Day'} · {fmt(day)}</div>
-              <textarea value={draft} onChange={e => setDraft(e.target.value)} readOnly={!canEdit} rows={6} autoFocus={canEdit} placeholder={canEdit ? 'What are you working on today?' : ''}
-                style={{ width: '100%', boxSizing: 'border-box', fontSize: 12, background: canEdit ? 'transparent' : 'var(--surface2)', color: 'var(--text)', border: '1px solid var(--border)', borderRadius: 4 }} />
-              {!canEdit && <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>Only today's status can be updated.</div>}
+              {!add && <>
+                <div style={{ fontSize: 11, fontWeight: 700, marginBottom: 3 }}>{day === today ? 'Today' : 'Day'} · {fmt(day)}</div>
+                <textarea value={draft} onChange={e => setDraft(e.target.value)} readOnly={!canEdit} rows={full ? 18 : 10} placeholder={canEdit ? 'What are you working on today?' : ''}
+                  style={{ ...inp, background: canEdit ? 'transparent' : 'var(--surface2)' }} />
+                {!canEdit && <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>Only today's status can be updated (the JIRA ticket and story can always be edited).</div>}
+              </>}
               {saveErr && <div style={{ color: '#c62828', fontSize: 12, marginTop: 4 }}>{saveErr}</div>}
-              <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 10 }}>
-                <button className="btn btn-sm" onClick={() => setEdit(null)} disabled={busy}>{canEdit ? 'Cancel' : 'Close'}</button>
-                {canEdit && <button className="btn btn-sm btn-primary" onClick={save} disabled={busy || draft === (r.cells[day] || '')}>{busy ? 'Saving…' : 'Save'}</button>}
+              <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+                <span style={{ flex: 1 }} />
+                <button className="btn btn-sm" onClick={() => setEdit(null)} disabled={busy}>Cancel</button>
+                <button className="btn btn-sm btn-primary" onClick={save} disabled={busy || !changed || (add && !fn.trim())}>{busy ? 'Saving…' : add ? 'Add' : 'Save'}</button>
               </div>
             </div>
           </div>)
@@ -2380,17 +2428,17 @@ function SprintDetail({ sprint: sprintProp, onBack, onRename }) {
                           <td key={ci} style={{ padding: 0, borderBottom: expanded ? 'none' : '1px solid var(--border)' }}>
                             <div style={{ display: 'flex', alignItems: 'center' }}>
                               {isJira && <TypeBadge type={typeColIdx >= 0 ? (row[typeColIdx] ?? '') : ''} />}
+                              {isJira ? (
+                                <JiraCell value={cell} link={link} onChange={v => cellChange(srcTab, origIdx, ci, v)} onBlur={() => scheduleRowSave(srcTab, origIdx)}
+                                  style={{ ...CELL_INPUT, color: link ? 'var(--primary,#1976d2)' : 'var(--text-primary)' }} />
+                              ) : (
                               <input
                                 value={cell}
                                 onChange={e => cellChange(srcTab, origIdx, ci, e.target.value)}
-                                style={{ ...CELL_INPUT, color: link ? 'var(--primary,#1976d2)' : 'var(--text-primary)' }}
+                                style={{ ...CELL_INPUT, color: 'var(--text-primary)' }}
                                 onFocus={e => e.target.style.background = 'rgba(25,118,210,0.06)'}
                                 onBlur={e  => { e.target.style.background = 'transparent'; scheduleRowSave(srcTab, origIdx) }}
-                              />
-                              {link && (
-                                <a href={link} target="_blank" rel="noreferrer" onMouseDown={e => e.preventDefault()}
-                                  title="Open in JIRA" style={{ flexShrink:0, padding:'0 6px 0 2px', fontSize:12, color:'var(--primary,#1976d2)', opacity:0.7, textDecoration:'none' }}>↗</a>
-                              )}
+                              />)}
                             </div>
                           </td>
                         )

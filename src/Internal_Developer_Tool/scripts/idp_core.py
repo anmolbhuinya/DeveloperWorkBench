@@ -34839,6 +34839,17 @@ sys.exit(out.channel.recv_exit_status())
             d += _d.timedelta(days=1)
         return days
 
+    def _ds_gone(wb):
+        if "Daily Status Removed" not in wb.sheetnames: return set()
+        return {(str(r[0] or "").strip(), str(r[1] or "").strip()) for r in wb["Daily Status Removed"].iter_rows(min_row=2, values_only=True) if r and r[0]}
+
+    def _ds_tomb(wb, person, jira, add=True):
+        ws = wb["Daily Status Removed"] if "Daily Status Removed" in wb.sheetnames else wb.create_sheet("Daily Status Removed")
+        if ws.max_row < 1 or ws.cell(1, 1).value is None: ws.cell(1, 1).value = "Dev/QA"; ws.cell(1, 2).value = "JIRA ID"
+        for r in range(ws.max_row, 1, -1):
+            if (str(ws.cell(r, 1).value or "").strip(), str(ws.cell(r, 2).value or "").strip()) == (person, jira): ws.delete_rows(r)
+        if add: ws.append([person, jira])
+
     def _ds_load(target, write=True):
         """-> (days, rows[{person, jira, story, cells{date: text}}]); creates the sheet and adds a row for every Dev / QA of every Sprint Board story."""
         import openpyxl as _x
@@ -34866,11 +34877,8 @@ sys.exit(out.channel.recv_exit_status())
                     who = str(row[ci[col]] or "").strip() if col in ci else ""
                     if not who: continue                                                  # every Dev / QA of the sprint gets a row, with or without a ticket
                     key = ("%s (%s)" % (who, role), jira)
-                    if key not in have:
+                    if key not in have and key not in _ds_gone(wb):
                         ws.append([key[0], jira, story]); have[key] = ws.max_row; changed = True
-        has_tix = {k[0] for k in have if k[1]}
-        for k, r in list(have.items()):                                                   # a person who has tickets does not also need an empty "no ticket" row unless it holds entries
-            if not k[1] and k[0] in has_tix and not any(ws.cell(r, 4 + n).value for n in range(len(days))): have.pop(k); ws.cell(r, 1).value = None; ws.cell(r, 2).value = None; ws.cell(r, 3).value = None; changed = True
         rows = []
         for r in range(2, ws.max_row + 1):
             if not (ws.cell(r, 1).value or ws.cell(r, 2).value): continue
@@ -34914,6 +34922,64 @@ sys.exit(out.channel.recv_exit_status())
             return jsonify({"ok": True})
         except Exception as e:
             return jsonify({"ok": False, "error": str(e)})
+
+    def _ds_edit(fn):
+        import openpyxl as _x, re as _r
+        b = request.get_json(silent=True) or {}
+        target = _sprint_team_path(str(b.get("file") or "").strip())
+        if not target.exists():
+            return jsonify({"ok": False, "error": "Sprint file not found"})
+        try:
+            wb = _x.load_workbook(str(target))
+            if _DS_SHEET not in wb.sheetnames:
+                wb.close(); return jsonify({"ok": False, "error": "Open the Daily Status View first"})
+            err = fn(wb, wb[_DS_SHEET], b)
+            if err:
+                wb.close(); return jsonify({"ok": False, "error": err})
+            wb.save(str(target)); wb.close()
+            return jsonify({"ok": True})
+        except Exception as e:
+            return jsonify({"ok": False, "error": str(e)})
+
+    def _ds_jid(v):
+        import re as _r
+        m = _r.search(r"[A-Za-z][A-Za-z0-9]+-\d+", str(v or ""))
+        return m.group(0).upper() if m else ""
+
+    @app.route("/api/project-management/sprint/daily-status/row/add", methods=["POST"])
+    def api_tm_sprint_daily_status_row_add():
+        def fn(wb, ws, b):
+            name, role = str(b.get("name") or "").strip()[:80], ("QA" if str(b.get("role")) == "QA" else "Dev")
+            if not name: return "Name is required"
+            person, jira, story = "%s (%s)" % (name, role), _ds_jid(b.get("jira")), str(b.get("story") or "").strip()[:500]
+            for r in range(2, ws.max_row + 1):
+                if (str(ws.cell(r, 1).value or "").strip(), str(ws.cell(r, 2).value or "").strip()) == (person, jira): return "That row already exists"
+            _ds_tomb(wb, person, jira, add=False)
+            ws.append([person, jira or None, story or None])
+        return _ds_edit(fn)
+
+    @app.route("/api/project-management/sprint/daily-status/row/update", methods=["POST"])
+    def api_tm_sprint_daily_status_row_update():
+        def fn(wb, ws, b):
+            r = int(b.get("row"))
+            if r < 2 or r > ws.max_row: return "Invalid row"
+            person, old = str(ws.cell(r, 1).value or "").strip(), str(ws.cell(r, 2).value or "").strip()
+            jira, story = _ds_jid(b.get("jira")), str(b.get("story") or "").strip()[:500]
+            for o in range(2, ws.max_row + 1):
+                if o != r and (str(ws.cell(o, 1).value or "").strip(), str(ws.cell(o, 2).value or "").strip()) == (person, jira): return "That row already exists"
+            if jira != old: _ds_tomb(wb, person, old)
+            _ds_tomb(wb, person, jira, add=False)
+            ws.cell(r, 2).value = jira or None; ws.cell(r, 3).value = story or None
+        return _ds_edit(fn)
+
+    @app.route("/api/project-management/sprint/daily-status/row/delete", methods=["POST"])
+    def api_tm_sprint_daily_status_row_delete():
+        def fn(wb, ws, b):
+            r = int(b.get("row"))
+            if r < 2 or r > ws.max_row: return "Invalid row"
+            _ds_tomb(wb, str(ws.cell(r, 1).value or "").strip(), str(ws.cell(r, 2).value or "").strip())
+            ws.delete_rows(r)
+        return _ds_edit(fn)
 
     @app.route("/api/project-management/sprint/open", methods=["POST"])
     def api_tm_sprint_open():
