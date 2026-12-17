@@ -1,0 +1,297 @@
+[
+  {
+    "id": "business_objective",
+    "name": "Business Objective Analysis",
+    "description": "What business outcome is the work item meant to deliver, and how will success be measured?"
+  },
+  {
+    "id": "stakeholder",
+    "name": "Stakeholder Analysis",
+    "description": "Who requested it, who is affected, who must approve or be informed?"
+  },
+  {
+    "id": "capability",
+    "name": "Capability Identification",
+    "description": "Which business / platform capabilities are needed or changed?"
+  },
+  {
+    "id": "feature_discovery",
+    "name": "Feature Discovery",
+    "description": "List the features that make up the capabilities; note gaps and overlaps with existing ones."
+  },
+  {
+    "id": "domain_impact",
+    "name": "Domain Impact Analysis",
+    "description": "Which domains / modules / teams are touched and how deeply?"
+  },
+  {
+    "id": "dependency",
+    "name": "Dependency Analysis",
+    "description": "Upstream / downstream systems, teams, libraries, releases and data this depends on."
+  },
+  {
+    "id": "architecture_assessment",
+    "name": "Architecture Assessment",
+    "description": "Fit with the current architecture; options, trade-offs and the proposed direction."
+  },
+  {
+    "id": "risk_assessment",
+    "name": "Risk Assessment",
+    "description": "Risks (technical, delivery, business) with likelihood, impact and mitigation."
+  },
+  {
+    "id": "release_planning",
+    "name": "Release Planning",
+    "description": "Target release(s), sequencing, feature flags, rollout and rollback."
+  },
+  {
+    "id": "epic_decomposition",
+    "name": "Epic Decomposition",
+    "description": "Break the epic into features / stories with rough size and order."
+  },
+  {
+    "id": "recommendations",
+    "name": "Recommendations",
+    "description": "The conclusion: what to do, in what order, and why."
+  },
+  {
+    "id": "requirement",
+    "name": "Requirement Analysis",
+    "description": "Restate the requirement in your own words; list assumptions and open questions."
+  },
+  {
+    "id": "business_rule",
+    "name": "Business Rule Analysis",
+    "description": "Business rules, validations, calculations and exceptions that apply."
+  },
+  {
+    "id": "architecture_review",
+    "name": "Architecture Review",
+    "description": "Review the design against the architecture, standards and non-functional needs."
+  },
+  {
+    "id": "api_impact",
+    "name": "API Impact Analysis",
+    "description": "New / changed / removed APIs and web services; compatibility and consumers."
+  },
+  {
+    "id": "data_model",
+    "name": "Data Model Analysis",
+    "description": "Tables, entities, migrations and data quality impact."
+  },
+  {
+    "id": "integration",
+    "name": "Integration Analysis",
+    "description": "External systems, messages, files and connectors involved."
+  },
+  {
+    "id": "risk_analysis",
+    "name": "Risk Analysis",
+    "description": "What can go wrong and how it is handled."
+  },
+  {
+    "id": "implementation_strategy",
+    "name": "Implementation Strategy",
+    "description": "Approach, sequencing, toggles and how the work is split between people."
+  },
+  {
+    "id": "test_strategy",
+    "name": "Test Strategy",
+    "description": "Unit / integration / regression coverage and the data needed."
+  },
+  {
+    "id": "acceptance_criteria",
+    "name": "Acceptance Criteria Analysis",
+    "description": "Turn the acceptance criteria into testable statements; flag gaps."
+  },
+  {
+    "id": "code_impact",
+    "name": "Code Impact Analysis",
+    "description": "Classes, modules and configuration to change; blast radius."
+  },
+  {
+    "id": "database_impact",
+    "name": "Database Impact Analysis",
+    "description": "Schema, queries, indexes and migrations affected."
+  },
+  {
+    "id": "ui_impact",
+    "name": "UI Impact Analysis",
+    "description": "Screens, flows and messages affected."
+  },
+  {
+    "id": "effort_estimation",
+    "name": "Effort Estimation",
+    "description": "Estimate (story points / days) with the assumptions behind it."
+  },
+  {
+    "id": "implementation_plan",
+    "name": "Implementation Plan",
+    "description": "Ordered steps to implement, including review and deployment."
+  },
+  {
+    "id": "implementation",
+    "name": "Implementation",
+    "description": "Do the implementation of the story: branch, code changes, commits and decisions."
+  },
+  {
+    "id": "test_case_generation",
+    "name": "Test Case Generation",
+    "description": "Test cases (positive, negative, edge) to write or run."
+  },
+  {
+    "id": "implementation_tracking",
+    "name": "Implementation Tracking",
+    "description": "Progress of the implementation: branches, PRs, builds, open items."
+  },
+  {
+    "id": "task_understanding",
+    "name": "Task Understanding",
+    "description": "What exactly the task asks for and why."
+  },
+  {
+    "id": "scope_analysis",
+    "name": "Scope Analysis",
+    "description": "What is in scope, what is not."
+  },
+  {
+    "id": "implementation_breakdown",
+    "name": "Implementation Breakdown",
+    "description": "Split the task into small steps."
+  },
+  {
+    "id": "development",
+    "name": "Development",
+    "description": "Do the work; note branch, commits and decisions."
+  },
+  {
+    "id": "unit_testing",
+    "name": "Unit Testing",
+    "description": "Unit tests added / run and their result."
+  },
+  {
+    "id": "validation",
+    "name": "Validation",
+    "description": "Verify the result against the task (manually / IT)."
+  },
+  {
+    "id": "completion_review",
+    "name": "Completion Review",
+    "description": "Final check: definition of done, review, hand-over."
+  },
+  {
+    "id": "bug_classification",
+    "name": "Bug Classification",
+    "description": "Severity, priority, area, regression or new, customer impact."
+  },
+  {
+    "id": "reproduction",
+    "name": "Reproduction Analysis",
+    "description": "Exact steps, data and environment to reproduce; whether it reproduces. DWB: if the Jira ticket names a system test, run it on the local Payor docker with  lprt <Class>.<method> --module <st-module>  (Local_Build_And_Deployment > Payor, local_regression.js); the failing assertion is the reproduction. Claude can read the ticket, find the test and run it.",
+    "checklist": [
+      "Failing test / steps identified",
+      "Reproduced locally via lprt",
+      "Assertion message recorded (expected vs actual)",
+      "Server running (docker ps) and healthy before the run"
+    ]
+  },
+  {
+    "id": "evidence_collection",
+    "name": "Evidence Collection",
+    "description": "Collect what shows the problem. Tick each kind of evidence once collected and note where it is. DWB: server log = docker exec payer-tc-jdk21-271 /home/weblogic/domains/healthedge/claimserver/logs/claimserver.log (traces such as ClaimsTrace.burgess print there; start from the claim number the test prints), SQL = /tmp/p6spy/spy.log in the same container, test output = claims-st/target/surefire-reports. Claude can slice these logs per claim/pass and summarise the call sequence.",
+    "checklist": [
+      "Logs",
+      "Metrics",
+      "Traces",
+      "Thread Dumps",
+      "Heap Dumps",
+      "JFR",
+      "p6spy SQL log",
+      "Test output (surefire / lprt)"
+    ]
+  },
+  {
+    "id": "similar_bugs",
+    "name": "Similar Bug Discovery",
+    "description": "Search past bugs / fixes with the same symptom, area or stack trace."
+  },
+  {
+    "id": "root_cause",
+    "name": "Root Cause Analysis",
+    "description": "Why it happens - the evidence-backed cause, not the symptom. Build a per-claim timeline from the server log (requests, responses, per-line results, passes) and tie it to the code path; Claude drafts it, the developer confirms."
+  },
+  {
+    "id": "fix_recommendation",
+    "name": "Fix Recommendation",
+    "description": "Recommended fix, alternatives and why this one."
+  },
+  {
+    "id": "fix_implementation",
+    "name": "Fix Implementation",
+    "description": "Implement the fix; note branch, commits and PR. DWB loop: edit -> bpm <module> -st (build) -> dpm <module> (stop server, copy jar into the payor container, restart) -> wait for 'Server startup in' in claimserver.log -> lprt the failing test. Modules in restricted areas (AdjudicationEngine etc.) need approval first.",
+    "checklist": [
+      "Branch verified",
+      "Module built with bpm",
+      "Module deployed with dpm",
+      "Server restarted and started cleanly",
+      "Fix commit(s) noted"
+    ]
+  },
+  {
+    "id": "regression_risk",
+    "name": "Regression Risk Analysis",
+    "description": "What else the fix could break and what to re-test."
+  },
+  {
+    "id": "validation_testing",
+    "name": "Validation Testing",
+    "description": "Tests proving the fix and guarding against regression. DWB: rerun the failing test and the regression/sibling tests with lprt against the redeployed server; check claimserver.log for new ERROR/Exception lines and p6spy for unexpected SQL.",
+    "checklist": [
+      "Failing test now passes",
+      "Sibling / regression tests pass",
+      "No new errors in server log",
+      "p6spy SQL checked",
+      "Run output saved"
+    ]
+  },
+  {
+    "id": "closure_summary",
+    "name": "Closure Summary",
+    "description": "Summary: cause, fix, tests, follow-ups; ready to close."
+  },
+  {
+    "id": "clone_source_analysis",
+    "name": "Source Bug & Fix Analysis",
+    "description": "Find the original bug, the fix that was delivered, its PR / commits and the release it went into."
+  },
+  {
+    "id": "clone_target_release",
+    "name": "Target Release Identification",
+    "description": "Release / fix version this clone is for and the release branch it must land on."
+  },
+  {
+    "id": "clone_applicability",
+    "name": "Applicability Check",
+    "description": "Does the problem exist in the target release? Code differences that stop the fix from applying as is."
+  },
+  {
+    "id": "implement_clone",
+    "name": "Implement Clone",
+    "description": "Run the Clone Workflow: it cherry-picks / ports the fix to the target release. Open it with the button below and record the result."
+  },
+  {
+    "id": "rsm_scope",
+    "name": "Release & Scope",
+    "description": "Release being stabilized, the branch it lives on and what this ticket is meant to achieve."
+  },
+  {
+    "id": "associate_clones",
+    "name": "Associate Clone Tickets",
+    "description": "Associate the Bug - Clone and Feature - Clone tickets this release stabilization work covers."
+  },
+  {
+    "id": "rsm_mechanics",
+    "name": "Release Mechanics",
+    "description": "Merges, branch / version mechanics, build and packaging steps performed for the release."
+  }
+]

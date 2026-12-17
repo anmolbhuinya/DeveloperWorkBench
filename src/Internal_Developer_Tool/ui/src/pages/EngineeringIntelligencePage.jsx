@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, Fragment } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef, Fragment } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { FixVersionBlock } from './SprintPage'
 
@@ -356,8 +356,45 @@ function AssocPanel({ itemKey, typ }) {
   )
 }
 
+// Folder-style picker of the test package (src/test/java/<package>) the generated IT is placed in
+function PkgTree({ packages, value, onPick }) {
+  const [open, setOpen] = useState({}), [nw, setNw] = useState('')
+  const root = useMemo(() => {
+    const r = { kids: {} }
+    packages.forEach(p => { let n = r; p.split('.').forEach(seg => { n = n.kids[seg] = n.kids[seg] || { kids: {} } }) })
+    return r
+  }, [packages])
+  const isOpen = path => open[path] ?? (value === path || value.startsWith(path + '.'))
+  const Node = ({ name, node, path, depth }) => {
+    const names = Object.keys(node.kids).sort(), has = names.length > 0, o = isOpen(path)
+    return (
+      <div>
+        <div onClick={() => onPick(path)} style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '2px 6px', paddingLeft: 6 + depth * 14, cursor: 'pointer', fontSize: 12,
+          background: value === path ? 'rgba(25,118,210,0.18)' : 'transparent', fontWeight: value === path ? 700 : 400 }}>
+          <span onClick={e => { e.stopPropagation(); setOpen(x => ({ ...x, [path]: !o })) }} style={{ width: 12, color: 'var(--text-muted)' }}>{has ? (o ? '▾' : '▸') : ''}</span>
+          <span>{o && has ? '📂' : '📁'} {name}</span>
+        </div>
+        {o && names.map(n => <Node key={n} name={n} node={node.kids[n]} path={path ? path + '.' + n : n} depth={depth + 1} />)}
+      </div>)
+  }
+  return (
+    <div style={{ border: '1px solid var(--border)', borderRadius: 6, flex: 1, minWidth: 260 }}>
+      <div style={{ maxHeight: 220, overflow: 'auto', padding: '3px 0' }}>
+        {Object.keys(root.kids).sort().map(n => <Node key={n} name={n} node={root.kids[n]} path={n} depth={0} />)}
+        {packages.length === 0 && <div style={{ padding: 8, fontSize: 12, color: 'var(--text-muted)' }}>No folders found - choose a module.</div>}
+      </div>
+      <div style={{ display: 'flex', gap: 6, alignItems: 'center', padding: 6, borderTop: '1px solid var(--border)', fontSize: 12 }}>
+        <span style={{ color: 'var(--text-muted)' }}>Place in:</span><code style={{ flex: 1, wordBreak: 'break-all' }}>{value || 'select a folder'}</code>
+        <input value={nw} onChange={e => setNw(e.target.value.replace(/[^A-Za-z0-9_]/g, ''))} placeholder="new subfolder" style={{ ...field, width: 110, padding: '2px 6px', fontSize: 12 }} />
+        <button className="btn btn-sm" style={small} disabled={!nw || !value} onClick={() => { onPick(value + '.' + nw); setNw('') }}>＋ Folder</button>
+      </div>
+    </div>
+  )
+}
+
 // Steps to reproduce (bug_reproduction_steps.xlsx in the reproduction stage folder): populate from the JIRA description and / or edit by hand
 function ReproSteps({ itemKey, typ }) {
+  const loc = useLocation()
   const url = `${API}/item/${encodeURIComponent(typ)}/${itemKey}/repro-steps`
   const [steps, setSteps] = useState(null)
   const [msg, setMsg] = useState('')
@@ -378,8 +415,8 @@ function ReproSteps({ itemKey, typ }) {
   }
   const genIt = async () => {
     setItF({ busy: true, msg: 'Rovo is writing the integration test - this can take a few minutes…', ok: false, prompt: '' })
-    const r = await api(`${itUrl}/generate-it`, 'POST', { module: it.module, package: it.pkg, class_name: it.cls })
-    setItF({ busy: false, ok: r.ok, msg: r.ok ? `Created ${r.fqcn} - ${r.file}` : r.error, prompt: r.prompt || '' })
+    const r = await api(`${itUrl}/generate-it`, 'POST', { module: it.module, package: it.auto ? '' : it.pkg, class_name: it.cls, auto: !!it.auto })
+    setItF({ busy: false, ok: r.ok, msg: r.ok ? `Created ${r.fqcn} - ${r.file}` : r.error, prompt: r.prompt || '', fqcn: r.ok ? r.fqcn : '', app: r.ok ? r.application : '' })
   }
   useEffect(() => { api(url).then(r => setSteps(r.ok ? r.steps : [])) }, [itemKey])
   const save = async next => { setSteps(next); const r = await api(url, 'PUT', { steps: next }); if (!r.ok) setMsg(r.error) }
@@ -401,12 +438,19 @@ function ReproSteps({ itemKey, typ }) {
         <div style={{ border: '1px dashed var(--border)', borderRadius: 6, padding: 8, marginBottom: 8 }}>
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
             <select value={it.module} onChange={e => pickMod(e.target.value)} style={field} title="Integration test module"><option value="">Module…</option>{it.modules.map(m => <option key={m}>{m}</option>)}</select>
-            <input list="ei-it-pkgs" value={it.pkg} onChange={e => setItF({ pkg: e.target.value })} placeholder="package (pick or type)" style={{ ...field, width: 300 }} />
-            <datalist id="ei-it-pkgs">{it.packages.map(p => <option key={p} value={p} />)}</datalist>
+            <div style={{ flex: 1, minWidth: 260 }}>
+              <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }} title="The AI agent studies the module and places the IT in the package that fits best">
+                <input type="checkbox" checked={!!it.auto} onChange={e => setItF({ auto: e.target.checked })} /> 🤖 Auto-detect package (the agent chooses the best place)
+              </label>
+              {it.auto ? <div style={{ fontSize: 12, color: 'var(--text-muted)', border: '1px dashed var(--border)', borderRadius: 6, padding: 10 }}>The package is chosen by the agent from the existing tests of <b>{it.module || 'the module'}</b>; the result shows where it was placed.</div>
+                : <PkgTree packages={it.packages} value={it.pkg} onPick={p => setItF({ pkg: p })} />}
+            </div>
             <input value={it.cls} onChange={e => setItF({ cls: e.target.value })} placeholder="Class name" style={{ ...field, width: 170 }} />
-            <button className="btn btn-sm btn-primary" disabled={it.busy || !it.module || !it.pkg.trim() || !it.cls.trim()} onClick={genIt}>{it.busy ? 'Working…' : 'Generate with Rovo'}</button>
+            <button className="btn btn-sm btn-primary" disabled={it.busy || !it.module || (!it.auto && !it.pkg.trim()) || !it.cls.trim()} onClick={genIt}>{it.busy ? 'Working…' : 'Generate with Rovo'}</button>
           </div>
           {it.msg && <div style={{ fontSize: 12, marginTop: 6, color: it.ok ? '#2e7d32' : 'var(--text-muted)' }}>{it.msg}</div>}
+          {it.ok && it.fqcn && it.app && <button className="btn btn-sm btn-primary" style={{ marginTop: 6 }}
+            onClick={() => nav2(`/local-app/${it.app}`, { state: { openTab: 'it', itClass: it.fqcn, from: 'ei', returnTo: loc.pathname, openStage: 'reproduction', backLabel: `${itemKey} · Reproduction Analysis` } })}>▶ Execute in App › IT</button>}
           {it.prompt && <textarea readOnly value={it.prompt} rows={5} style={{ ...field, width: '100%', marginTop: 6 }} title="Prompt - paste it into Rovo manually" />}
         </div>)}
       {steps === null ? <span className="spinner" style={{ width: 12, height: 12, borderWidth: 1.5 }} /> : steps.length === 0 ? <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>No steps yet - populate from JIRA or add them manually.</div> :
@@ -417,6 +461,168 @@ function ReproSteps({ itemKey, typ }) {
             <button className="btn btn-sm" style={{ ...small, color: '#c62828' }} onClick={() => save(steps.filter((_, j) => j !== i))}>Delete</button>
           </div>))}
       {msg && <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>{msg}</div>}
+    </div>
+  )
+}
+
+// Root Cause Analysis with Claude: JIRA details + application information + prompt go to Claude (read-only). Defaults come from the stage rules
+// of the workflow (RCA Agent Command / RCA Prompt / RCA Application Info) and can be overridden for this work item.
+function RcaPanel({ itemKey, typ }) {
+  const url = `${API}/item/${encodeURIComponent(typ)}/${itemKey}/rca`
+  const [c, setC] = useState(null), [dr, setDr] = useState({ command: '', prompt: '', app_info: '' })
+  const [job, setJob] = useState(null), [out, setOut] = useState(''), [msg, setMsg] = useState(''), [open, setOpen] = useState(false)
+  const timer = useRef(null)
+  const poll = id => {
+    clearInterval(timer.current)
+    const tick = async () => {
+      const r = await api(`/api/project-management/sonar-report/ai-job/${id}`)
+      if (!r.ok) return
+      setJob({ id, status: r.status }); setOut(r.output || '')
+      if (r.status !== 'running') clearInterval(timer.current)
+    }
+    tick(); timer.current = setInterval(tick, 3000)
+  }
+  useEffect(() => {
+    api(url).then(r => { if (r.ok) { setC(r); setDr(r.settings); if (r.job) poll(r.job.id) } })
+    return () => clearInterval(timer.current)
+  }, [itemKey])
+  const run = async () => {
+    setMsg(''); setOut('')
+    const r = await api(`${url}/run`, 'POST', dr)
+    if (r.ok) poll(r.job_id); else setMsg(r.error)
+  }
+  const saveOv = async reset => {
+    const r = await api(url, 'PUT', reset ? c.defaults : dr)
+    if (r.ok) { setC(r); setDr(r.settings); setMsg(reset ? 'Back to the stage defaults' : 'Saved for this work item') } else setMsg(r.error)
+  }
+  const running = job?.status === 'running'
+  const ta = { ...field, width: '100%', fontFamily: 'inherit' }
+  return (
+    <div style={{ border: '1px solid var(--border)', borderLeft: '4px solid #6a1b9a', borderRadius: 8, padding: '10px 14px', margin: '12px 0', background: 'var(--surface)' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <b style={{ fontSize: 14 }}>🧠 RCA with Claude</b>
+        {c && c.override.length > 0 && <span style={{ fontSize: 11, color: '#6a1b9a' }}>overridden for this work item: {c.override.join(', ')}</span>}
+        <button className="btn btn-sm" style={{ marginLeft: 'auto' }} onClick={() => setOpen(o => !o)}>{open ? 'Hide' : 'Prompt & settings'}</button>
+        <button className="btn btn-sm btn-primary" disabled={!c || running} onClick={run}>{running ? 'Claude is analysing…' : '▶ Run RCA'}</button>
+      </div>
+      {open && c && <div style={{ marginTop: 8 }}>
+        <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 3 }}>Prompt</div>
+        <textarea value={dr.prompt} onChange={e => setDr({ ...dr, prompt: e.target.value })} rows={5} style={ta} />
+        <div style={{ fontSize: 12, fontWeight: 600, margin: '8px 0 3px' }}>Application information <span style={{ fontWeight: 400, color: 'var(--text-muted)' }}>- where Claude should look (modules, packages, logs, docs…). Application: {c.application || 'not set'}</span></div>
+        <textarea value={dr.app_info} onChange={e => setDr({ ...dr, app_info: e.target.value })} rows={3} style={ta} placeholder="e.g. Look in claims-engine/ and the HRP pricing package; logs are under …" />
+        <div style={{ fontSize: 12, fontWeight: 600, margin: '8px 0 3px' }}>Agent command <span style={{ fontWeight: 400, color: 'var(--text-muted)' }}>- blank = the Claude command of AI_Agent.xlsx</span></div>
+        <input value={dr.command} onChange={e => setDr({ ...dr, command: e.target.value })} style={{ ...field, width: '100%' }} placeholder="claude" />
+        <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+          <button className="btn btn-sm" onClick={() => saveOv(false)}>Save for this work item</button>
+          <button className="btn btn-sm" onClick={() => saveOv(true)} disabled={!c.override.length}>Reset to stage defaults</button>
+          <span style={{ fontSize: 11, color: 'var(--text-muted)', alignSelf: 'center' }}>Stage defaults are the rules of this stage in the workflow designer.</span>
+        </div>
+      </div>}
+      {msg && <div style={{ fontSize: 12, color: '#c62828', marginTop: 6 }}>{msg}</div>}
+      {job && <div style={{ fontSize: 12, marginTop: 6, color: job.status === 'done' ? '#2e7d32' : job.status === 'running' ? '#1565c0' : '#c62828', fontWeight: 600 }}>{job.status === 'running' ? 'Running…' : job.status === 'done' ? '✓ Finished' : 'Status: ' + job.status}</div>}
+      {out && <pre style={{ margin: '6px 0 0', maxHeight: 420, overflow: 'auto', whiteSpace: 'pre-wrap', fontSize: 12, background: 'var(--surface2)', padding: 8, borderRadius: 4 }}>{out}</pre>}
+    </div>
+  )
+}
+
+// Fix Implementation with Claude + the DWB build / deploy / validate loop:
+// Implement Fix (Claude edits the repo) -> edited files / impacted modules -> Build & Deploy (bpm + dpm + wait for server start) -> Validate (lprt of the failing test).
+// AutoFix repeats the loop until the test passes, the iteration limit is reached or Abort is clicked. Defaults come from the stage rules (Fix Agent Command / Fix Prompt / Restricted Paths / Max AutoFix Iterations).
+function FixPanel({ itemKey, typ }) {
+  const url = `${API}/item/${encodeURIComponent(typ)}/${itemKey}/fix`
+  const [d, setD] = useState(null), [s, setS] = useState(null), [msg, setMsg] = useState(''), [open, setOpen] = useState(false)
+  const timer = useRef(null)
+  const load = useCallback(async keepForm => {
+    const r = await api(url)
+    if (!r.ok) return
+    setD(r); if (!keepForm) setS(r.settings)
+  }, [url])
+  useEffect(() => { load(false); timer.current = setInterval(() => load(true), 4000); return () => clearInterval(timer.current) }, [itemKey])
+  const act = async (a, body) => { setMsg(''); const r = await api(`${url}/${a}`, 'POST', body || {}); if (!r.ok) setMsg(r.error); load(true) }
+  const save = async () => { const r = await api(url, 'PUT', s); if (r.ok) { setD(r); setS(r.settings); setMsg('Saved for this work item') } else setMsg(r.error) }
+  if (!d || !s) return <div style={{ margin: '12px 0' }}><span className="spinner" style={{ width: 14, height: 14 }} /></div>
+  const run = j => j?.status === 'running'
+  const af = d.autofix
+  const busy = run(d.agent) || run(d.build) || run(d.validate) || af?.running
+  const pass = d.validate?.status === 'done' && /BUILD SUCCESS/.test(d.validate.output || '') && /Tests run: [1-9]\d*, Failures: 0, Errors: 0/.test(d.validate.output || '')
+  const col = j => !j ? 'var(--text-muted)' : j.status === 'running' ? '#1565c0' : j.status === 'done' ? '#2e7d32' : '#c62828'
+  const ta = { ...field, width: '100%', fontFamily: 'inherit' }
+  const Block = ({ title, j, extra }) => j && (
+    <div style={{ marginTop: 8 }}>
+      <div style={{ fontSize: 12, fontWeight: 600, color: col(j) }}>{title}: {j.status === 'running' ? 'running…' : j.status === 'done' ? '✓ finished' : j.status} {extra}</div>
+      {j.output && <pre style={{ margin: '3px 0 0', maxHeight: 260, overflow: 'auto', whiteSpace: 'pre-wrap', fontSize: 11, background: 'var(--surface2)', padding: 8, borderRadius: 4 }}>{j.output}</pre>}
+    </div>)
+  return (
+    <div style={{ border: '1px solid var(--border)', borderLeft: '4px solid #00838f', borderRadius: 8, padding: '10px 14px', margin: '12px 0', background: 'var(--surface)' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <b style={{ fontSize: 14 }}>🛠 Fix with Claude + DWB</b>
+        <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{d.application} · branch <code>{d.branch || '?'}</code></span>
+        <button className="btn btn-sm" style={{ marginLeft: 'auto' }} onClick={() => setOpen(o => !o)}>{open ? 'Hide' : 'Settings'}</button>
+      </div>
+
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', margin: '8px 0', flexWrap: 'wrap' }}>
+        <span style={{ fontSize: 12 }}>Failing test:</span>
+        <input value={s.test} onChange={e => setS({ ...s, test: e.target.value })} onBlur={save} placeholder="Class#method" style={{ ...field, width: 460 }} />
+        <span style={{ fontSize: 12 }}>module</span>
+        <input value={s.test_module} onChange={e => setS({ ...s, test_module: e.target.value })} onBlur={save} placeholder="e.g. claims-st" style={{ ...field, width: 120 }} />
+      </div>
+
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+        <button className="btn btn-sm btn-primary" disabled={busy} onClick={() => act('implement', s)}>{run(d.agent) ? 'Claude is fixing…' : '🧠 Implement Fix'}</button>
+        <button className="btn btn-sm" disabled={busy || !d.modules.length} onClick={() => act('build', { with_deps: s.with_deps })}>{run(d.build) ? 'Building / deploying…' : '🔨 Build & Deploy'}</button>
+        <label style={{ fontSize: 12 }} title="Builds the dependent modules too (build_module.js -dist) and shows them below"><input type="checkbox" checked={s.with_deps} onChange={e => { const v = { ...s, with_deps: e.target.checked }; setS(v); api(url, 'PUT', v) }} /> with dependencies</label>
+        <button className="btn btn-sm" disabled={busy || !s.test} onClick={() => act('validate', s)}>{run(d.validate) ? 'Running test…' : '✔ Validate'}</button>
+        <span style={{ borderLeft: '1px solid var(--border)', height: 20, margin: '0 4px' }} />
+        <button className="btn btn-sm" style={{ background: '#00838f', color: '#fff' }} disabled={busy || !s.test} onClick={() => act('autofix', s)}>⚙ AutoFix</button>
+        <button className="btn btn-sm" style={{ color: '#c62828' }} disabled={!busy} onClick={() => act('abort')}>■ Abort</button>
+        {d.validate && !busy && <b style={{ fontSize: 12, color: pass ? '#2e7d32' : '#c62828' }}>{pass ? '✓ test passes' : '✗ test not passing'}</b>}
+      </div>
+      {msg && <div style={{ fontSize: 12, color: '#c62828', marginTop: 6 }}>{msg}</div>}
+
+      {af && <div style={{ fontSize: 12, marginTop: 8, padding: '6px 10px', background: 'var(--surface2)', borderRadius: 4 }}>
+        <b>AutoFix</b> {af.running ? <span style={{ color: '#1565c0' }}>iteration {af.iteration}/{af.max} · {af.phase}</span> : <span style={{ color: /^fixed/.test(af.result) ? '#2e7d32' : '#c62828' }}>{af.result || 'finished'}</span>}
+        {af.log?.length > 0 && <div style={{ fontFamily: 'monospace', fontSize: 11, marginTop: 4, color: 'var(--text-muted)' }}>{af.log.slice(-6).map((l, i) => <div key={i}>{l}</div>)}</div>}
+      </div>}
+
+      <div style={{ marginTop: 10 }}>
+        <div style={{ fontSize: 12, fontWeight: 600 }}>Edited files ({d.files.length}) <button className="btn btn-sm" style={{ ...small, marginLeft: 6 }} onClick={() => load(true)}>↻</button></div>
+        {d.files.length === 0 ? <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>No change in the working tree yet. Click Implement Fix.</div> :
+          <table style={{ fontSize: 12, borderCollapse: 'collapse', marginTop: 3, width: '100%' }}><tbody>
+            {d.files.map(f => (
+              <tr key={f.file} style={{ borderTop: '1px solid var(--border)' }}>
+                <td style={{ width: 28, color: '#6a1b9a', fontWeight: 600 }}>{f.state}</td>
+                <td style={{ fontFamily: 'monospace', wordBreak: 'break-all' }}>{f.file}{d.restricted_hits.includes(f.file) && <span style={{ color: '#c62828', marginLeft: 6, fontWeight: 600 }}>⚠ restricted</span>}</td>
+                <td style={{ whiteSpace: 'nowrap', color: 'var(--text-muted)' }}><span style={{ color: '#2e7d32' }}>+{f.added || 0}</span> <span style={{ color: '#c62828' }}>-{f.removed || 0}</span></td>
+                <td style={{ whiteSpace: 'nowrap' }}>{f.module}</td>
+              </tr>))}
+          </tbody></table>}
+        {d.modules.length > 0 && <div style={{ fontSize: 12, marginTop: 6 }}>
+          <b>Impacted modules:</b> {d.modules.map(m => <span key={m} style={{ display: 'inline-block', margin: '0 4px 2px 0', padding: '1px 8px', background: '#e0f2f1', color: '#004d40', borderRadius: 10 }}>{m}</span>)}
+          {Object.entries(d.dependents).some(([, v]) => v.length) && <div style={{ marginTop: 3, color: 'var(--text-muted)' }}>Dependent modules (rebuilt with “with dependencies”): {Object.entries(d.dependents).map(([m, v]) => `${m} → ${v.length ? v.join(', ') : 'none'}`).join(' · ')}</div>}
+        </div>}
+        {d.restricted_hits.length > 0 && <div style={{ fontSize: 12, marginTop: 6, color: '#c62828' }}>
+          ⚠ Restricted paths edited: build / AutoFix are blocked until approved.
+          <label style={{ marginLeft: 8, color: 'var(--text)' }}><input type="checkbox" checked={!!s.approve_restricted} onChange={e => { const v = { ...s, approve_restricted: e.target.checked }; setS(v); api(url, 'PUT', v) }} /> I approve changes to restricted paths</label>
+        </div>}
+      </div>
+
+      {open && <div style={{ marginTop: 8 }}>
+        <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 3 }}>Prompt <span style={{ fontWeight: 400, color: 'var(--text-muted)' }}>- JIRA, RCA output, steps, test, branch and restricted paths are added automatically</span></div>
+        <textarea value={s.prompt} onChange={e => setS({ ...s, prompt: e.target.value })} rows={4} style={ta} />
+        <div style={{ fontSize: 12, fontWeight: 600, margin: '8px 0 3px' }}>Extra instructions</div>
+        <textarea value={s.extra} onChange={e => setS({ ...s, extra: e.target.value })} rows={2} style={ta} />
+        <div style={{ fontSize: 12, fontWeight: 600, margin: '8px 0 3px' }}>Restricted paths <span style={{ fontWeight: 400, color: 'var(--text-muted)' }}>- “;” separated, matched as substrings of the changed file path</span></div>
+        <textarea value={s.restricted} onChange={e => setS({ ...s, restricted: e.target.value })} rows={2} style={ta} />
+        <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginTop: 8 }}>
+          <label style={{ fontSize: 12 }}>Agent command <input value={s.command} onChange={e => setS({ ...s, command: e.target.value })} placeholder="blank = Claude command of AI_Agent.xlsx" style={{ ...field, width: 260 }} /></label>
+          <label style={{ fontSize: 12 }}>Max AutoFix iterations <input value={s.max_iter} onChange={e => setS({ ...s, max_iter: e.target.value })} style={{ ...field, width: 50 }} /></label>
+          <button className="btn btn-sm" onClick={save}>Save for this work item</button>
+        </div>
+      </div>}
+
+      <Block title="Implement Fix (Claude)" j={d.agent} />
+      <Block title="Build & Deploy" j={d.build} />
+      <Block title={`Validate ${s.test || ''}`} j={d.validate} />
     </div>
   )
 }
@@ -727,6 +933,7 @@ function ItemWorkflow({ cfg, typeSlug, itemKey }) {
   const [err, setErr] = useState('')
   const [tab, setTab] = useState('workflow')
   const [sel, setSel] = useState(0)
+  const loc0 = useLocation()                     // coming back from App Development: reopen the stage the user left
   const [draft, setDraft] = useState(null)         // stage being edited
   const [notes, setNotes] = useState('')
   const [msg, setMsg] = useState('')
@@ -735,6 +942,14 @@ function ItemWorkflow({ cfg, typeSlug, itemKey }) {
 
   const apply = r => { if (r.ok) { setD(r); setErr('') } else setErr(r.error || 'Failed') ; return r.ok }
   useEffect(() => { api(`${API}/item/${t.type}/${itemKey}`).then(r => { if (apply(r)) setNotes(r.notes) }) }, [t.type, itemKey])
+  const openedRef = useRef(false)
+  useEffect(() => {
+    const sid = loc0.state?.openStage
+    if (!d || openedRef.current || !sid) return
+    openedRef.current = true
+    const i = d.stages.findIndex(x => x.id === sid)
+    if (i >= 0) { setSel(i); setTab('stage') }
+  }, [d])
   const stage = d?.stages[sel]
   useEffect(() => { if (stage) setDraft({ status: stage.status, checks: stage.checks || {}, notes: stage.notes, output: stage.output }) }, [d, sel])
   if (err && !d) return <><Back to={`${BASE}/work-items/${typeSlug}`} label={`${t.type} workflow`} /><div className="alert alert-error">{err}</div></>
@@ -815,6 +1030,8 @@ function ItemWorkflow({ cfg, typeSlug, itemKey }) {
           {stage.clone && <ClonePanel d={d} itemKey={itemKey} typ={t.type} reload={() => api(`${API}/item/${t.type}/${itemKey}`).then(apply)} />}
           {stage.branching && <BranchPanel d={d} itemKey={itemKey} reload={() => api(`${API}/item/${t.type}/${itemKey}`).then(apply)} />}
           {stage.id === 'reproduction' && <ReproSteps itemKey={itemKey} typ={t.type} />}
+          {stage.id === 'root_cause' && <RcaPanel itemKey={itemKey} typ={t.type} />}
+          {stage.id === 'fix_implementation' && t.type === 'Bug' && <FixPanel itemKey={itemKey} typ={t.type} />}
           <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 10, flexWrap: 'wrap' }}>
             <label style={{ fontSize: 12 }}>Status{' '}
               <select value={draft.status} onChange={e => setDraft({ ...draft, status: e.target.value })} style={field}>{cfg.statuses.map(s => <option key={s}>{s}</option>)}</select></label>
