@@ -5031,6 +5031,7 @@ function BranchManagementPanel({ appName, onCheckout, onCurrentChange, style: ou
   const [deleting,      setDeleting]      = useState(false)
   const [deleteErr,     setDeleteErr]     = useState(null)
   const [copiedBranch,  setCopiedBranch]  = useState(false)
+  const [showPush,      setShowPush]      = useState(false)
 
   function copyBranch() {
     if (!currentLocal) return
@@ -5183,10 +5184,13 @@ function BranchManagementPanel({ appName, onCheckout, onCurrentChange, style: ou
             {mrRunning || mrBusy === 'start' ? <><span className="spinner" style={{ width: 10, height: 10, borderWidth: 1.5 }} /> Merging…</> : '⇄ Merge Release Branch'}
           </button>
         )}
-        <button className="btn btn-sm" onClick={load} disabled={loading} title="Refresh" style={mr?.is_feature && !mr.merging ? undefined : { marginLeft: 'auto' }}>↻</button>
+        <button className="btn btn-sm" onClick={() => setShowPush(true)} disabled={loading || !currentLocal} title="Review changed files, commit and push, raise the pull request"
+          style={{ color: '#2e7d32', borderColor: '#81c784', ...(mr?.is_feature && !mr.merging ? {} : { marginLeft: 'auto' }) }}>⬆ Git Push</button>
+        <button className="btn btn-sm" onClick={load} disabled={loading} title="Refresh">↻</button>
       </div>
 
       {err && <div className="alert alert-error" style={{ marginBottom: 6, fontSize: 12 }}>{err}</div>}
+      {showPush && <GitPushDialog appName={appName} onClose={() => setShowPush(false)} />}
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
         <div style={{ fontSize: 12, color: 'var(--text-muted)', flexShrink: 0 }}>Switch/Delete:</div>
@@ -5271,6 +5275,160 @@ function BranchManagementPanel({ appName, onCheckout, onCurrentChange, style: ou
           )}
         </div>
       )}
+    </div>
+  )
+}
+
+// ── Git Push / pull request helpers (Branch Management panel, Pull Requests tab) ──────────────────────────
+const gpPost = (appName, path, body) => fetch(`/api/local-app/${appName}/git-push/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+  .then(r => r.json()).catch(() => ({ ok: false, error: 'Could not reach server' }))
+const gpInp = { boxSizing: 'border-box', fontSize: 12, padding: '5px 8px', background: 'var(--surface)', color: 'var(--text)', border: '1px solid var(--border)', borderRadius: 5, fontFamily: 'inherit' }
+
+// Create the pull request (base = release branch, changeable) or show / edit the description of the existing one
+function PrBox({ appName, st, onChanged }) {
+  const [base, setBase] = useState(st.release || '')
+  const [title, setTitle] = useState(st.pr?.title || (st.jira ? `${st.jira}: ` : ''))
+  const [body, setBody] = useState(st.pr?.body || '')
+  const [busy, setBusy] = useState(false), [msg, setMsg] = useState(null)
+  useEffect(() => { setBase(st.release || ''); setTitle(st.pr?.title || (st.jira ? `${st.jira}: ` : '')); setBody(st.pr?.body || ''); setMsg(null) }, [st.branch, st.pr?.number])
+  const go = async () => {
+    setBusy(true); setMsg(null)
+    const d = await gpPost(appName, 'pr', { branch: st.branch, base, title, body })
+    setBusy(false)
+    if (d.ok) { setMsg({ ok: true, t: d.created ? `Pull request #${d.pr.number} created` : 'Description updated', url: d.pr.html_url }); onChanged?.() } else setMsg({ ok: false, t: d.error })
+  }
+  if (!st.remote_exists) return null
+  return (
+    <div style={{ border: '1px solid var(--border)', borderRadius: 6, padding: 10, marginTop: 10 }}>
+      <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 6 }}>
+        {st.pr ? <>Pull request <a href={st.pr.html_url} target="_blank" rel="noreferrer">#{st.pr.number}</a> → <code>{st.pr.base}</code></> : 'No pull request for this branch'}
+      </div>
+      {!st.pr && <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 6 }}>
+        <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Against</span>
+        <input value={base} onChange={e => setBase(e.target.value)} placeholder="base branch" style={{ ...gpInp, width: 260 }} title="Defaults to the current release branch - change it if needed" />
+      </div>}
+      <input value={title} onChange={e => setTitle(e.target.value)} placeholder="Title" style={{ ...gpInp, width: '100%', marginBottom: 6 }} />
+      <textarea value={body} onChange={e => setBody(e.target.value)} rows={6} placeholder="Description" style={{ ...gpInp, width: '100%' }} />
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 6 }}>
+        <button className="btn btn-sm btn-primary" disabled={busy || (!st.pr && (!base.trim() || !title.trim()))} onClick={go}>{busy ? 'Working…' : st.pr ? 'Update description' : 'Create pull request'}</button>
+        {msg && <span style={{ fontSize: 12, color: msg.ok ? '#2e7d32' : '#c62828' }}>{msg.t}{msg.url && <> · <a href={msg.url} target="_blank" rel="noreferrer">open</a></>}</span>}
+      </div>
+    </div>
+  )
+}
+
+function GitPushDialog({ appName, onClose, onDone }) {
+  const [st, setSt] = useState(null), [err, setErr] = useState(null), [sel, setSel] = useState({}), [msg, setMsg] = useState('')
+  const [busy, setBusy] = useState(false), [res, setRes] = useState(null), [rev, setRev] = useState(null), [full, setFull] = useState(false)
+  const load = (keepMsg) => {
+    setErr(null)
+    return fetch(`/api/local-app/${appName}/git-push/status`).then(r => r.json()).then(d => {
+      if (!d.ok) { setErr(d.error); return }
+      setSt(d); setSel(Object.fromEntries(d.files.map(f => [f.path, true])))       // everything that changed is preselected
+      if (!keepMsg) setMsg(d.jira ? `${d.jira}: ` : '')
+    }).catch(() => setErr('Could not reach server'))
+  }
+  useEffect(() => { load() }, [appName])
+  const files = st?.files || []
+  const dirOf = p => p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : ''
+  const groups = {}
+  files.forEach(f => { (groups[dirOf(f.path)] = groups[dirOf(f.path)] || []).push(f) })
+  const picked = files.filter(f => sel[f.path]).map(f => f.path)
+  const setMany = (arr, v) => setSel(s => ({ ...s, ...Object.fromEntries(arr.map(f => [f.path, v])) }))
+  const doPush = async () => {
+    setBusy(true); setRes(null)
+    const d = await gpPost(appName, 'push', { paths: picked, message: msg })
+    setBusy(false); setRes(d)
+    if (d.ok || d.committed) { await load(true); onDone?.() }
+  }
+  const doRevert = async paths => {
+    setRev(null); setBusy(true)
+    const d = await gpPost(appName, 'revert', { paths })
+    setBusy(false); if (!d.ok) setRes(d); else { setRes(null); await load(true) }
+  }
+  const badge = { M: ['#ef6c00', 'M'], A: ['#2e7d32', 'A'], U: ['#2e7d32', 'U'], D: ['#c62828', 'D'] }
+  return (
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 3000, display: 'flex', alignItems: 'center', justifyContent: 'center' }} onClick={() => !busy && onClose()}>
+      <div onClick={e => e.stopPropagation()} style={{ ...(full ? { width: '98vw', height: '96vh' } : { width: 860, maxWidth: '95vw', maxHeight: '92vh' }), overflow: 'auto', background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 8, padding: 16 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <b style={{ fontSize: 15 }}>Git Push</b>
+          {st && <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>branch <code>{st.current}</code>{!st.has_upstream && ' · no upstream yet (will push with --set-upstream)'}</span>}
+          <button onClick={() => setFull(f => !f)} title={full ? 'Standard size' : 'Full screen'} style={{ marginLeft: 'auto', border: 'none', background: 'none', cursor: 'pointer', color: 'var(--text)', fontSize: 15 }}>{full ? '🗗' : '⛶'}</button>
+          <button onClick={onClose} style={{ border: 'none', background: 'none', cursor: 'pointer', color: 'var(--text)' }}>✕</button>
+        </div>
+        {err && <div className="alert alert-error" style={{ marginTop: 8, fontSize: 12 }}>{err}</div>}
+        {!st && !err && <div style={{ padding: 30, textAlign: 'center' }}><span className="spinner" /></div>}
+        {st && <>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, margin: '10px 0 4px', fontSize: 12 }}>
+            <label><input type="checkbox" checked={files.length > 0 && picked.length === files.length} onChange={e => setMany(files, e.target.checked)} /> Select all</label>
+            <span style={{ color: 'var(--text-muted)' }}>{picked.length} of {files.length} changed / added file(s) selected</span>
+            <button className="btn btn-sm" style={{ marginLeft: 'auto' }} onClick={() => load(true)} disabled={busy}>↻</button>
+            <button className="btn btn-sm" style={{ color: '#c62828', borderColor: '#e57373' }} disabled={busy || !picked.length} onClick={() => setRev({ paths: picked, label: `${picked.length} selected file(s)` })}>Revert selected</button>
+          </div>
+          <div style={{ border: '1px solid var(--border)', borderRadius: 6, maxHeight: full ? '45vh' : 300, overflow: 'auto', fontSize: 12 }}>
+            {files.length === 0 && <div style={{ padding: 14, color: 'var(--text-muted)' }}>No changed or added files.</div>}
+            {Object.keys(groups).sort().map(dir => {
+              const g = groups[dir], all = g.every(f => sel[f.path])
+              return (
+                <div key={dir}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '4px 8px', background: 'var(--surface2)', position: 'sticky', top: 0 }}>
+                    <input type="checkbox" checked={all} ref={el => el && (el.indeterminate = !all && g.some(f => sel[f.path]))} onChange={e => setMany(g, e.target.checked)} />
+                    <span style={{ fontWeight: 600 }}>📁 {dir || '(repository root)'}</span><span style={{ color: 'var(--text-muted)' }}>{g.length}</span>
+                    <button className="btn btn-sm" style={{ marginLeft: 'auto', fontSize: 11, padding: '1px 8px', color: '#c62828' }} disabled={busy} onClick={() => setRev({ paths: g.map(f => f.path), label: `all ${g.length} change(s) in ${dir || 'the repository root'}` })}>Revert folder</button>
+                  </div>
+                  {g.map(f => (
+                    <div key={f.path} style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '2px 8px 2px 26px' }}>
+                      <input type="checkbox" checked={!!sel[f.path]} onChange={e => setSel(s => ({ ...s, [f.path]: e.target.checked }))} />
+                      <span style={{ fontWeight: 700, width: 14, color: badge[f.status][0] }} title={{ M: 'Modified', A: 'Added', U: 'Untracked (new)', D: 'Deleted' }[f.status]}>{badge[f.status][1]}</span>
+                      <span style={{ fontFamily: 'monospace', flex: 1, wordBreak: 'break-all' }}>{f.path.slice(dir ? dir.length + 1 : 0)}</span>
+                      <button className="btn btn-sm" style={{ fontSize: 11, padding: '1px 8px', color: '#c62828' }} disabled={busy} onClick={() => setRev({ paths: [f.path], label: f.path })}>Revert</button>
+                    </div>))}
+                </div>)
+            })}
+          </div>
+          <div style={{ fontSize: 12, fontWeight: 600, margin: '10px 0 3px' }}>Commit message</div>
+          <input value={msg} onChange={e => setMsg(e.target.value)} style={{ ...gpInp, width: '100%' }} placeholder="PAYOR-123: what changed" />
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 8 }}>
+            <button className="btn btn-sm btn-primary" disabled={busy || !picked.length || !msg.trim() || msg.trim() === (st.jira + ':')} onClick={doPush}>
+              {busy ? <><span className="spinner" style={{ width: 10, height: 10, borderWidth: 1.5 }} /> Working…</> : `Add, commit & push (${picked.length})`}
+            </button>
+            {res && <span style={{ fontSize: 12, color: res.ok ? '#2e7d32' : '#c62828' }}>{res.ok ? '✓ Pushed' : res.error}</span>}
+          </div>
+          {res?.log && <pre style={{ margin: '6px 0 0', maxHeight: 140, overflow: 'auto', fontSize: 11, background: 'var(--surface2)', padding: 6, borderRadius: 4 }}>{res.log}</pre>}
+          {st.pr_error && <div style={{ fontSize: 12, color: '#c62828', marginTop: 6 }}>{st.pr_error}</div>}
+          {!st.remote_exists && st.remote_checked && <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 8 }}>The branch is not on the remote yet - push (above) creates it, then a pull request can be raised here.</div>}
+          <PrBox appName={appName} st={st} onChanged={() => load(true)} />
+        </>}
+        {rev && <ConfirmDialog title="Revert changes" message={<>Discard the changes in <b>{rev.label}</b>? Modified files go back to the last commit and new files are deleted. This cannot be undone.</>}
+          confirmLabel="Revert" onConfirm={() => doRevert(rev.paths)} onCancel={() => setRev(null)} />}
+      </div>
+    </div>
+  )
+}
+
+// Pull Requests tab: a branch without a remote branch / without an open pull request
+function BranchPrHelper({ appName, branch, onChanged }) {
+  const [st, setSt] = useState(null), [busy, setBusy] = useState(false), [msg, setMsg] = useState(null)
+  const load = () => fetch(`/api/local-app/${appName}/git-push/status?branch=${encodeURIComponent(branch)}&files=0`).then(r => r.json()).then(setSt).catch(() => setSt({ ok: false, error: 'Could not reach server' }))
+  useEffect(() => { setSt(null); setMsg(null); load() }, [appName, branch])
+  if (!st) return <div style={{ marginTop: 8 }}><span className="spinner" style={{ width: 12, height: 12, borderWidth: 1.5 }} /></div>
+  if (!st.ok) return <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 8 }}>{st.error}</div>
+  if (st.pr) return null
+  const publish = async () => {
+    setBusy(true); setMsg(null)
+    const d = await gpPost(appName, 'publish', { branch })
+    setBusy(false)
+    if (d.ok) { await load(); onChanged?.() } else setMsg(`${d.error}${d.log ? ': ' + d.log.slice(-300) : ''}`)
+  }
+  return (
+    <div style={{ marginTop: 8 }}>
+      {!st.remote_exists && <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 12 }}>
+        {st.local_exists
+          ? <><span>Branch <code>{branch}</code> is not on the remote.</span><button className="btn btn-sm btn-primary" onClick={publish} disabled={busy}>{busy ? 'Pushing…' : 'Create remote branch'}</button></>
+          : <span style={{ color: 'var(--text-muted)' }}>Branch <code>{branch}</code> exists neither locally nor on the remote.</span>}
+        {msg && <span style={{ color: '#c62828' }}>{msg}</span>}
+      </div>}
+      <PrBox appName={appName} st={st} onChanged={() => { load(); onChanged?.() }} />
     </div>
   )
 }
@@ -5965,6 +6123,10 @@ export function ScmTab({ appName, branch: initialBranch }) {
           <div style={{ padding: '24px 0', textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
             No pull requests found{branch ? ` for branch "${branch}"` : ''}
           </div>
+        )}
+
+        {searched && !loading && !err && branch && !prs.some(p => p.state === 'open') && (
+          <BranchPrHelper appName={appName} branch={branch} onChanged={() => loadPrsFor(branch, state)} />
         )}
 
         {prs.length > 0 && (
