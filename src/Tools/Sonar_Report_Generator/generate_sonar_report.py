@@ -77,11 +77,33 @@ class SonarClient:
             if sys_proxies:
                 self.session.proxies = sys_proxies
 
+    def _direct(self):
+        """Session that bypasses every proxy: the Sonar host is internal and the browser reaches it directly,
+        while a proxy in between answers 504 Gateway Time-out."""
+        s = requests.Session()
+        s.verify = False
+        s.trust_env = False
+        s.proxies = {}
+        s.auth = self.session.auth
+        return s
+
     def get(self, path, params=None):
+        import time
         url = f"{self.base_url}{path}"
-        r = self.session.get(url, params=params, timeout=120, verify=False)
-        r.raise_for_status()
-        return r.json()
+        sessions = [self.session] + ([self._direct()] if self.session.proxies else [])
+        last = None
+        for s in sessions:                         # configured / system proxy first, then a direct connection
+            for attempt in range(3):               # gateway errors and timeouts are often transient
+                try:
+                    r = s.get(url, params=params, timeout=120, verify=False)
+                    if r.status_code in (502, 503, 504):
+                        last = requests.exceptions.HTTPError(f"{r.status_code} Server Error for url: {r.url}", response=r)
+                        time.sleep(2 * (attempt + 1)); continue
+                    r.raise_for_status()
+                    return r.json()
+                except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e:
+                    last = e; time.sleep(2 * (attempt + 1))
+        raise last
 
     def quality_gate(self, component, pr):
         return self.get('/api/qualitygates/project_status', {

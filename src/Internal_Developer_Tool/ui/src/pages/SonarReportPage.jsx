@@ -69,6 +69,7 @@ export default function SonarReportPage() {
   const [activeTab,       setActiveTab]       = useState('')   // '' = All
   const [appTabs,         setAppTabs]         = useState([])   // display names from sonar_config
   const [configOpen,        setConfigOpen]        = useState(false)
+  const [sonarUrl,          setSonarUrl]          = useState('')
   const [configApps,        setConfigApps]        = useState([])
   const [configActiveIdx,   setConfigActiveIdx]   = useState(0)
   const [configLoading,     setConfigLoading]     = useState(false)
@@ -388,6 +389,7 @@ export default function SonarReportPage() {
   async function openConfig() {
     setConfigOpen(true); setConfigError(null); setConfigLoading(true)
     try {
+      fetch(`${API}/url`).then(x => x.json()).then(u => { if (u.ok) setSonarUrl(u.url) }).catch(() => {})
       const r = await fetch(`${API}/config`)
       const d = await r.json()
       if (d.ok) { setConfigApps(d.apps || []); setConfigActiveIdx(0); setPendingDeleteRow(null); setPendingDeleteApp(null) }
@@ -399,6 +401,8 @@ export default function SonarReportPage() {
   async function saveConfig() {
     setConfigSaving(true); setConfigError(null)
     try {
+      const u = await (await fetch(`${API}/url`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: sonarUrl }) })).json()
+      if (!u.ok) { setConfigError(u.error || 'Sonar URL not saved'); setConfigSaving(false); return }
       const r = await fetch(`${API}/config`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1044,6 +1048,10 @@ export default function SonarReportPage() {
               <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)', fontSize: 13 }}>Loading…</div>
             ) : (
               <>
+                <div style={{ padding: '10px 18px', borderBottom: '1px solid var(--border)' }}>
+                  <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>Sonar URL</div>
+                  <input value={sonarUrl} onChange={e => setSonarUrl(e.target.value)} placeholder="https://sonar.headquarters.healthedge.com" style={inputStyle} />
+                </div>
                 {/* tab bar */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: 0, padding: '0 18px', borderBottom: '1px solid var(--border)', overflowX: 'auto' }}>
                   {configApps.map((app, idx) => {

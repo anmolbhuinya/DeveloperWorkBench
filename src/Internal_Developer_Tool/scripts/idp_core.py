@@ -38969,6 +38969,28 @@ sys.exit(out.channel.recv_exit_status())
         except Exception as e:
             return jsonify({"ok": False, "error": str(e)})
 
+    _SONAR_SECRETS = Path(__file__).parent.parent.parent / "secrets.xlsx"
+
+    @app.route("/api/project-management/sonar-report/url", methods=["GET", "POST"])
+    def api_sonar_url():
+        """Sonar server URL = the `Base URL` row of the Sonar sheet of secrets.xlsx (used by the report generator and the PR checks)."""
+        import openpyxl as _xl
+        try:
+            wb = _xl.load_workbook(str(_SONAR_SECRETS))
+            ws = wb["Sonar"] if "Sonar" in wb.sheetnames else None
+            if ws is None: return jsonify({"ok": False, "error": "No 'Sonar' sheet in secrets.xlsx"})
+            row = next((r for r in ws.iter_rows(min_row=1) if str(r[0].value or "").strip().lower() == "base url"), None)
+            if request.method == "POST":
+                url = str((request.get_json() or {}).get("url") or "").strip().rstrip("/")
+                if not _jre.match(r"^https?://[^\s/]+(/\S*)?$", url): return jsonify({"ok": False, "error": "Enter a valid http(s) URL"})
+                if row is None: ws.append(["Base URL", url])
+                else: row[1].value = url
+                wb.save(str(_SONAR_SECRETS))
+                return jsonify({"ok": True, "url": url})
+            return jsonify({"ok": True, "url": str(row[1].value or "").strip() if row else ""})
+        except PermissionError: return jsonify({"ok": False, "error": "secrets.xlsx is open in another program - close it and retry"})
+        except Exception as e: return jsonify({"ok": False, "error": str(e)})
+
     @app.route("/api/project-management/sonar-report/config", methods=["POST"])
     def api_sonar_config_save():
         import openpyxl as _xl, shutil as _shutil
