@@ -1,0 +1,138 @@
+[
+  {
+    "id": "epic_analysis",
+    "name": "Epic Analysis",
+    "type": "Epic",
+    "builtin": true,
+    "stages": [
+      "business_objective",
+      "stakeholder",
+      "capability",
+      "feature_discovery",
+      "domain_impact",
+      "dependency",
+      "architecture_assessment",
+      "risk_assessment",
+      "release_planning",
+      "epic_decomposition",
+      "recommendations"
+    ]
+  },
+  {
+    "id": "feature_analysis",
+    "name": "Feature Analysis",
+    "type": "Feature",
+    "builtin": true,
+    "stages": [
+      "requirement",
+      "business_rule",
+      "architecture_review",
+      "api_impact",
+      "data_model",
+      "integration",
+      "dependency",
+      "risk_analysis",
+      "implementation_strategy",
+      "test_strategy",
+      "recommendations"
+    ]
+  },
+  {
+    "id": "story_analysis",
+    "name": "Story Analysis & Implementation",
+    "type": "Story",
+    "builtin": true,
+    "stages": [
+      "requirement",
+      "acceptance_criteria",
+      "code_impact",
+      "api_impact",
+      "database_impact",
+      "ui_impact",
+      "effort_estimation",
+      "implementation_plan",
+      "implementation",
+      "test_case_generation",
+      "implementation_tracking",
+      "recommendations"
+    ]
+  },
+  {
+    "id": "task_implementation",
+    "name": "Task Implementation",
+    "type": "Task",
+    "builtin": true,
+    "stages": [
+      "task_understanding",
+      "scope_analysis",
+      "dependency",
+      "implementation_breakdown",
+      "development",
+      "unit_testing",
+      "validation",
+      "completion_review"
+    ]
+  },
+  {
+    "id": "bug_investigation",
+    "name": "Bug Investigation & Fix",
+    "type": "Bug",
+    "builtin": true,
+    "stages": [
+      "bug_classification",
+      "reproduction",
+      "evidence_collection",
+      "code_impact",
+      "similar_bugs",
+      "root_cause",
+      "fix_recommendation",
+      "fix_implementation",
+      "regression_risk",
+      "validation_testing",
+      "closure_summary"
+    ]
+  },
+  {
+    "id": "general_work_item",
+    "name": "General Work Item",
+    "type": "Other",
+    "builtin": false,
+    "stages": [
+      "requirement",
+      "implementation_plan",
+      "development",
+      "validation",
+      "completion_review"
+    ]
+  },
+  {
+    "id": "clone_bug",
+    "name": "Clone Bug Workflow",
+    "type": "Bug",
+    "builtin": true,
+    "stages": [
+      "clone_source_analysis",
+      "clone_target_release",
+      "clone_applicability",
+      "implement_clone",
+      "regression_risk",
+      "validation_testing",
+      "closure_summary"
+    ]
+  },
+  {
+    "id": "release_stabilization",
+    "name": "Release Stabilization And Mechanics Workflow",
+    "type": "Release Stabilization",
+    "builtin": true,
+    "stages": [
+      "rsm_scope",
+      "associate_clones",
+      "dependency",
+      "risk_assessment",
+      "rsm_mechanics",
+      "validation_testing",
+      "closure_summary"
+    ]
+  }
+]

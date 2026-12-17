@@ -25,7 +25,7 @@ const _itCache = {}
 
 // IT tab: search test classes of the configured test modules, list their methods and run them with Maven.
 // Runs are detached server-side jobs, so they keep going across Workbench restarts until aborted.
-export default function ItTab({ appName, scope = 'local', vmIp = '' }) {
+export default function ItTab({ appName, scope = 'local', vmIp = '', initialClass = '' }) {
   const API = `/api/it/${scope}/${appName}`
   // remote apps run everything on the VM, so every call carries its IP
   const vq = (path) => scope === 'remote' ? `${path}${path.includes('?') ? '&' : '?'}vm_ip=${encodeURIComponent(vmIp)}` : path
@@ -39,7 +39,8 @@ export default function ItTab({ appName, scope = 'local', vmIp = '' }) {
   const [draftDbg,   setDraftDbg]   = useState('')
   const [draftNote,  setDraftNote]  = useState('')
   const [cfgErr,     setCfgErr]     = useState('')
-  const [q,          setQ]          = useState(c0.q || '')
+  const [q,          setQ]          = useState(initialClass || c0.q || '')
+  const initRef = useRef(initialClass)
   const [classes,    setClasses]    = useState(c0.classes || [])
   const [total,      setTotal]      = useState(c0.total || 0)
   const [loadErr,    setLoadErr]    = useState('')
@@ -112,6 +113,12 @@ export default function ItTab({ appName, scope = 'local', vmIp = '' }) {
     if (selected?.path !== pick.path) selectClass(pick, parsed.meth)
     else setMq(parsed.meth)
   }, [classes, resultsFor, parsed.cls, parsed.meth])
+
+  useEffect(() => {                     // opened from Engineering Intelligence for a generated IT: select it
+    if (!initRef.current || resultsFor !== parsed.cls) return
+    const hit = classes.find(c => c.fqcn === initRef.current)
+    if (hit) { initRef.current = ''; selectClass(hit) }
+  }, [classes, resultsFor])
 
   async function selectClass(c, meth = '') {
     setSelected(c); setMq(meth); setMethods([]); setChangedMeths([]); setMethLoading(true)

@@ -269,6 +269,14 @@ export default function GenericLocalAppPage({
   return (
     <ScreenCfgProvider cfg={screenCfg}>
     <div>
+      {location.state?.from === 'ei' && location.state?.returnTo && (
+        <div style={{ marginBottom: 10 }}>
+          <button onClick={() => navigate(location.state.returnTo, { state: { openStage: location.state.openStage } })}
+            style={{ background: 'none', border: '1px solid var(--border)', borderRadius: 6, padding: '4px 12px', fontSize: 12, cursor: 'pointer', color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            ← Back to Engineering Intelligence{location.state.backLabel ? ` · ${location.state.backLabel}` : ''}
+          </button>
+        </div>
+      )}
       {fromSonar && (
         <div style={{ marginBottom: 10 }}>
           <button
@@ -310,7 +318,7 @@ export default function GenericLocalAppPage({
       )}
 
       {/* ── IT tab ── */}
-      {resolvedTab === 'it' && <ItTab appName={appName} scope="local" />}
+      {resolvedTab === 'it' && <ItTab appName={appName} scope="local" initialClass={location.state?.itClass || ''} />}
 
       {/* ── AppMap tab ── */}
       {resolvedTab === 'observability' && <ObservabilityTab appName={appName} displayName={displayName} />}

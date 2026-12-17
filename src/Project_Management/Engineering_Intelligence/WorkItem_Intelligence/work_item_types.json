@@ -1,0 +1,51 @@
+[
+  {
+    "type": "Epic",
+    "focus": "Strategy & Planning",
+    "workflow": "epic_analysis",
+    "owner": "Principal Engineer",
+    "contributors": "Lead Engineer, Architect, Product Manager"
+  },
+  {
+    "type": "Feature",
+    "focus": "Solution Design",
+    "workflow": "feature_analysis",
+    "owner": "Lead Engineer",
+    "contributors": "Principal Engineer, Senior Engineers"
+  },
+  {
+    "type": "Story",
+    "focus": "Implementation",
+    "workflow": "story_analysis",
+    "owner": "Senior Software Engineer",
+    "contributors": "Lead Engineer, Software Engineers"
+  },
+  {
+    "type": "Task",
+    "focus": "Execution",
+    "workflow": "task_implementation",
+    "owner": "Software Engineer",
+    "contributors": "Senior Software Engineer"
+  },
+  {
+    "type": "Bug",
+    "focus": "Diagnosis & Fix",
+    "workflow": "bug_investigation",
+    "owner": "Software Engineer / Senior Software Engineer",
+    "contributors": "Lead Engineer for complex issues"
+  },
+  {
+    "type": "Release Stabilization",
+    "focus": "Release Stabilization & Mechanics",
+    "workflow": "release_stabilization",
+    "owner": "Lead Engineer",
+    "contributors": "Senior Engineers, Release Manager"
+  },
+  {
+    "type": "Other",
+    "focus": "Custom",
+    "workflow": "custom",
+    "owner": "",
+    "contributors": ""
+  }
+]

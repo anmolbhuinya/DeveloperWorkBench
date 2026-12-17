@@ -29213,15 +29213,18 @@ done
         _ei_stage("validation", "Validation", "Verify the result against the task (manually / IT)."),
         _ei_stage("completion_review", "Completion Review", "Final check: definition of done, review, hand-over."),
         _ei_stage("bug_classification", "Bug Classification", "Severity, priority, area, regression or new, customer impact."),
-        _ei_stage("reproduction", "Reproduction Analysis", "Exact steps, data and environment to reproduce; whether it reproduces."),
-        _ei_stage("evidence_collection", "Evidence Collection", "Collect what shows the problem. Tick each kind of evidence once collected and note where it is.",
-                  ["Logs", "Metrics", "Traces", "Thread Dumps", "Heap Dumps", "JFR"]),
+        _ei_stage("reproduction", "Reproduction Analysis", "Exact steps, data and environment to reproduce; whether it reproduces. DWB: if the Jira ticket names a system test, run it on the local Payor docker with  lprt <Class>.<method> --module <st-module>  (Local_Build_And_Deployment > Payor, local_regression.js); the failing assertion is the reproduction. Claude can read the ticket, find the test and run it.",
+                  ["Failing test / steps identified", "Reproduced locally via lprt", "Assertion message recorded (expected vs actual)", "Server running (docker ps) and healthy before the run"]),
+        _ei_stage("evidence_collection", "Evidence Collection", "Collect what shows the problem. Tick each kind of evidence once collected and note where it is. DWB: server log = docker exec payer-tc-jdk21-271 /home/weblogic/domains/healthedge/claimserver/logs/claimserver.log (traces such as ClaimsTrace.burgess print there; start from the claim number the test prints), SQL = /tmp/p6spy/spy.log in the same container, test output = claims-st/target/surefire-reports. Claude can slice these logs per claim/pass and summarise the call sequence.",
+                  ["Logs", "Metrics", "Traces", "Thread Dumps", "Heap Dumps", "JFR", "p6spy SQL log", "Test output (surefire / lprt)"]),
         _ei_stage("similar_bugs", "Similar Bug Discovery", "Search past bugs / fixes with the same symptom, area or stack trace."),
-        _ei_stage("root_cause", "Root Cause Analysis", "Why it happens - the evidence-backed cause, not the symptom."),
+        _ei_stage("root_cause", "Root Cause Analysis", "Why it happens - the evidence-backed cause, not the symptom. Build a per-claim timeline from the server log (requests, responses, per-line results, passes) and tie it to the code path; Claude drafts it, the developer confirms."),
         _ei_stage("fix_recommendation", "Fix Recommendation", "Recommended fix, alternatives and why this one."),
-        _ei_stage("fix_implementation", "Fix Implementation", "Implement the fix; note branch, commits and PR."),
+        _ei_stage("fix_implementation", "Fix Implementation", "Implement the fix; note branch, commits and PR. DWB loop: edit -> bpm <module> -st (build) -> dpm <module> (stop server, copy jar into the payor container, restart) -> wait for 'Server startup in' in claimserver.log -> lprt the failing test. Modules in restricted areas (AdjudicationEngine etc.) need approval first.",
+                  ["Branch verified", "Module built with bpm", "Module deployed with dpm", "Server restarted and started cleanly", "Fix commit(s) noted"]),
         _ei_stage("regression_risk", "Regression Risk Analysis", "What else the fix could break and what to re-test."),
-        _ei_stage("validation_testing", "Validation Testing", "Tests proving the fix and guarding against regression."),
+        _ei_stage("validation_testing", "Validation Testing", "Tests proving the fix and guarding against regression. DWB: rerun the failing test and the regression/sibling tests with lprt against the redeployed server; check claimserver.log for new ERROR/Exception lines and p6spy for unexpected SQL.",
+                  ["Failing test now passes", "Sibling / regression tests pass", "No new errors in server log", "p6spy SQL checked", "Run output saved"]),
         _ei_stage("closure_summary", "Closure Summary", "Summary: cause, fix, tests, follow-ups; ready to close."),
     ]
 
@@ -29267,6 +29270,11 @@ done
             for w_ in wfs:
                 if w_["id"] == "story_analysis" and "implementation" not in w_["stages"] and "implementation_plan" in w_["stages"]:
                     w_["stages"].insert(w_["stages"].index("implementation_plan") + 1, "implementation"); _ei_write("workflows.json", wfs)
+            _dwb_bug_ids = {"reproduction", "evidence_collection", "root_cause", "fix_implementation", "validation_testing"}     # Bug stages that describe the DWB build / deploy / test loop
+            _stale = [s_ for s_ in stages if s_["id"] in _dwb_bug_ids and "DWB" not in s_.get("description", "")]
+            if _stale:
+                _fresh = {b_["id"]: b_ for b_ in _EI_STAGES if b_["id"] in _dwb_bug_ids}
+                stages = [_fresh[s_["id"]] if s_ in _stale else s_ for s_ in stages]; _ei_write("stages.json", stages)
             if not any(s_["id"] == "implement_clone" for s_ in stages):
                 stages = stages + _EI_CLONE_STAGES; _ei_write("stages.json", stages)
             if not any(w["id"] == "general_work_item" for w in wfs):
@@ -30063,7 +30071,18 @@ done
         return jsonify(_ei_item_payload(typ, key))
 
     EI_STAGE_RULES = EI_CFG / "stage_rules"
-    _EI_RULE_DEFAULTS = {"reproduction": [("Steps to Reproduce Title", "Steps to Reproduce"), ("Rovo Command", "acli rovodev run")]}
+    _EI_RCA_PROMPT = ("Perform a Root Cause Analysis for the JIRA ticket below. Investigate the application source code (read-only - do NOT modify any file), "
+                      "find the evidence-backed cause rather than the symptom, and reply with: 1) Root cause, 2) Evidence (files / classes / lines), "
+                      "3) Why it happens, 4) Impact, 5) Recommended fix direction.")
+    _EI_FIX_RESTRICTED = ("core-claims/src/main/java/com/healthedge/adjudication/AdjudicationEngine.java; core-claims/src/main/java/com/healthedge/adjudication/AdjudicationProcessor.java; "
+                          "/adjudication/benefits/; /adjudication/pricing/; database/oltp/; database/dw/; core-iom/; core-cvc/")
+    _EI_FIX_PROMPT = ("Implement the fix for the JIRA ticket below in the checked-out application repository (current branch). Use the root cause analysis and the failing test given. "
+                      "Make the smallest correct change, edit files only (do NOT commit, push or switch branch, and do not edit the failing test unless it is wrong). "
+                      "Do not touch restricted paths unless they are marked approved. When finished, reply with: 1) what you changed (file by file), 2) why, 3) modules impacted.")
+    _EI_FIX_RULE_KEYS = [("Fix Agent Command", ""), ("Fix Prompt", _EI_FIX_PROMPT), ("Restricted Paths", _EI_FIX_RESTRICTED), ("Max AutoFix Iterations", "5")]
+    _EI_RULE_DEFAULTS = {"reproduction": [("Steps to Reproduce Title", "Steps to Reproduce"), ("Rovo Command", "acli rovodev run")],
+                         "root_cause": [("RCA Agent Command", ""), ("RCA Prompt", _EI_RCA_PROMPT), ("RCA Application Info", "")],
+                         "fix_implementation": list(_EI_FIX_RULE_KEYS)}
 
     def _ei_rules_file(sid):
         """<stage name>_rules.xlsx e.g. reproduction_analysis_rules.xlsx - rules of a stage at workflow level."""
@@ -30187,10 +30206,9 @@ done
             pk = []
             if root.is_dir():
                 import os as _os
-                for dp, dn, fn in _os.walk(str(root)):
-                    if any(f.endswith(".java") for f in fn):
-                        pk.append(Path(dp).relative_to(root).as_posix().replace("/", "."))
-                    if len(pk) > 800: break
+                for dp, dn, fn in _os.walk(str(root)):                    # every folder (also the empty ones) so the tree can be browsed
+                    pk.append(Path(dp).relative_to(root).as_posix().replace("/", "."))
+                    if len(pk) > 5000: break
             out["packages"] = sorted(p for p in pk if p and p != ".")
         return jsonify(out)
 
@@ -30203,11 +30221,13 @@ done
         mod, pkg, cls = str(b.get("module") or "").strip(), str(b.get("package") or "").strip(), str(b.get("class_name") or "").strip()
         a, _pr = _ei_it_app(typ, key)
         if not a or mod not in _ei_it_modules(a): return jsonify({"ok": False, "error": "Select a configured integration test module"})
-        if not _EI_PKG_RE.match(pkg): return jsonify({"ok": False, "error": "Select / enter a valid Java package"})
+        auto = bool(b.get("auto"))                                  # auto-detect: the agent chooses the package that fits best
+        if not auto and not _EI_PKG_RE.match(pkg): return jsonify({"ok": False, "error": "Select / enter a valid Java package"})
         if not _ei_re.match(r"^[A-Za-z_]\w*$", cls): return jsonify({"ok": False, "error": "Invalid class name"})
         src = Path(_it_srcdir(a))
-        target = src / mod / "src" / "test" / "java" / pkg.replace(".", "/") / (cls + ".java")
-        if target.exists(): return jsonify({"ok": False, "error": f"{cls}.java already exists in that package"})
+        troot = src / mod / "src" / "test" / "java"
+        target = troot / pkg.replace(".", "/") / (cls + ".java") if not auto else None
+        if target and target.exists(): return jsonify({"ok": False, "error": f"{cls}.java already exists in that package"})
         creds, err = _jira_creds()
         summary = desc = ""
         if creds:                                              # JIRA ticket = the context given to Rovo
@@ -30224,7 +30244,10 @@ done
         prompt = (f"Write a JUnit integration test class for JIRA ticket {key.upper()} that reproduces the reported bug.\n"
                   f"Ticket summary: {summary}\nTicket description:\n{desc[:4000]}\n"
                   f"Steps to reproduce:\n" + "\n".join(f"{i}. {t}" for i, t in enumerate(steps, 1)) + "\n"
-                  f"The class must be `{pkg}.{cls}` in module `{mod}`. Follow the conventions of the existing integration tests in that module "
+                  + (f"The class must be `{pkg}.{cls}` in module `{mod}`. " if not auto else
+                     f"The class is named `{cls}` and goes into module `{mod}` (src/test/java). Study the existing tests of that module and choose the package where this test fits best "
+                     f"(next to the integration tests of the same feature / area); declare it in the `package` statement - an existing package is preferred. ") +
+                  f"Follow the conventions of the existing integration tests in that module "
                   f"(base classes, annotations, test data set-up). The test must FAIL while the bug exists. "
                   f"Reply with the complete Java source of the class only, in one ```java code block.")
         cmd = _shl.split(_ei_rule_value("reproduction", "Rovo Command", "acli rovodev run"), posix=False) + [prompt]
@@ -30235,10 +30258,394 @@ done
         m = _ei_re.search(r"```(?:java)?\s*\n(.*?)```", out, _ei_re.S)
         code = m.group(1) if m else (out if _ei_re.search(r"\bclass\s+" + cls + r"\b", out) else "")
         if p.returncode or not code.strip(): return jsonify({"ok": False, "error": "Rovo returned no Java class: " + out.strip()[-400:], "prompt": prompt})
-        if not _ei_re.search(r"^\s*package\s", code, _ei_re.M): code = f"package {pkg};\n\n" + code
+        if auto:
+            pm = _ei_re.search(r"^\s*package\s+([\w.]+)\s*;", code, _ei_re.M)
+            if not pm or not _EI_PKG_RE.match(pm.group(1)): return jsonify({"ok": False, "error": "Rovo did not declare a valid package - pick a folder manually", "prompt": prompt})
+            pkg = pm.group(1); target = troot / pkg.replace(".", "/") / (cls + ".java")
+            if target.exists(): return jsonify({"ok": False, "error": f"{cls}.java already exists in {pkg}"})
+        elif not _ei_re.search(r"^\s*package\s", code, _ei_re.M): code = f"package {pkg};\n\n" + code
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(code.replace("\r\n", "\n"), encoding="utf-8")
-        return jsonify({"ok": True, "file": str(target), "fqcn": f"{pkg}.{cls}"})
+        _it_index_cache.clear(); _it_changes_cache.clear()          # so App > IT lists the new class at once
+        return jsonify({"ok": True, "file": str(target), "fqcn": f"{pkg}.{cls}", "application": a})
+
+    # ── RCA with Claude: stage rules (workflow level: RCA Agent Command / RCA Prompt / RCA Application Info) can be overridden per work item ──
+    def _ei_rca_file(d): return _ei_stage_dir(d, "root_cause") / "rca_settings.json"
+
+    def _ei_rca_cfg(d):
+        """(effective, stage defaults, project override) of command / prompt / app_info."""
+        dflt = {"command": _ei_rule_value("root_cause", "RCA Agent Command", ""), "prompt": _ei_rule_value("root_cause", "RCA Prompt", _EI_RCA_PROMPT),
+                "app_info": _ei_rule_value("root_cause", "RCA Application Info", "")}
+        try: ov = _ei_json.loads(_ei_rca_file(d).read_text(encoding="utf-8"))
+        except Exception: ov = {}
+        ov = {k: str(ov[k]) for k in dflt if k in ov and str(ov[k]).strip()}
+        return {k: ov.get(k, dflt[k]) for k in dflt}, dflt, ov
+
+    def _ei_rca_job(typ, key):
+        best = None
+        if _AI_JOBS_DIR.exists():
+            for jf in _AI_JOBS_DIR.glob("*.json"):
+                j = _job_load(jf.stem)
+                if j and j.get("filepath") == f"ei_rca/{typ}/{key.upper()}" and (best is None or j.get("created", 0) > best.get("created", 0)): best = j
+        return best
+
+    @app.route("/api/project-management/ei/item/<typ>/<key>/rca", methods=["GET", "PUT"])
+    def api_ei_rca(typ, key):
+        """GET: effective RCA settings, stage defaults, project override and the latest run. PUT {command, prompt, app_info}: save the project override ('' = back to the stage default)."""
+        if typ not in [t["type"] for t in _ei_config()[0]] or not _EI_KEY.match(key): return jsonify({"ok": False, "error": "Unknown work item"}), 404
+        d = _ei_dir(typ, key)
+        if not _ei_wf_path(d).exists(): return jsonify({"ok": False, "error": "Unknown work item"}), 404
+        if request.method == "PUT":
+            b = request.get_json() or {}
+            _eff, dflt, _ov = _ei_rca_cfg(d)
+            ov = {k: str(b.get(k) or "") for k in dflt if str(b.get(k) or "").strip() and str(b.get(k)).strip() != dflt[k].strip()}
+            _ei_rca_file(d).write_text(_ei_json.dumps(ov, indent=1), encoding="utf-8")
+        eff, dflt, ov = _ei_rca_cfg(d)
+        j = _ei_rca_job(typ, key)
+        pr = _ei_project(typ, key) or {}
+        return jsonify({"ok": True, "settings": eff, "defaults": dflt, "override": list(ov), "application": pr.get("application", ""),
+                        "job": {"id": j["id"], "status": j["status"]} if j else None})
+
+    @app.route("/api/project-management/ei/item/<typ>/<key>/rca/run", methods=["POST"])
+    def api_ei_rca_run(typ, key):
+        """Submit the JIRA details + application information + prompt to Claude (same launcher as the other AI jobs); read-only analysis."""
+        if typ not in [t["type"] for t in _ei_config()[0]] or not _EI_KEY.match(key): return jsonify({"ok": False, "error": "Unknown work item"}), 404
+        d = _ei_dir(typ, key)
+        if not _ei_wf_path(d).exists(): return jsonify({"ok": False, "error": "Unknown work item"}), 404
+        b = request.get_json() or {}
+        eff, _dflt, _ov = _ei_rca_cfg(d)
+        prompt_t = str(b.get("prompt") or eff["prompt"]).strip()
+        app_info = str(b.get("app_info") if b.get("app_info") is not None else eff["app_info"]).strip()
+        cfg = _read_ai_agent_config()
+        workspace = cfg.get("Workspace", "").strip()
+        command = str(b.get("command") or eff["command"] or cfg.get("Command", "")).strip()
+        if not workspace or not command: return jsonify({"ok": False, "error": "Workspace or Command not configured in AI_Agent.xlsx (or set the 'RCA Agent Command' rule)"})
+        j0 = _ei_rca_job(typ, key)
+        if j0 and j0.get("status") == "running": return jsonify({"ok": False, "error": "An RCA run is already in progress"})
+        pr = _ei_project(typ, key) or {}
+        appn = (pr.get("application") or "").strip()
+        proj = ""
+        try: proj = (_read_app_local_path(appn) if appn else "") or (_it_srcdir(appn.lower()) if appn else "")
+        except Exception: pass
+        jira = ""
+        creds, _e = _jira_creds()
+        if creds:
+            try:
+                import requests as _rq, urllib3 as _u3
+                from requests.auth import HTTPBasicAuth as _ba
+                _u3.disable_warnings()
+                r = _rq.get(f"{creds['base_url']}/rest/api/2/issue/{key.upper()}", params={"fields": "summary,description,issuetype,priority,status,labels,components,fixVersions,environment,comment"},
+                            auth=_ba(creds["email"], creds["api_token"]), headers={"Accept": "application/json"}, timeout=20, verify=False)
+                if r.status_code == 200:
+                    f = r.json().get("fields") or {}
+                    nm = lambda v: (v or {}).get("name", "") if isinstance(v, dict) else ""
+                    cm = [f"- {(c.get('author') or {}).get('displayName', '')}: {str(c.get('body') or '')[:1500]}" for c in ((f.get("comment") or {}).get("comments") or [])[-10:]]
+                    jira = (f"Key: {key.upper()}\nSummary: {f.get('summary') or ''}\nType: {nm(f.get('issuetype'))}  Priority: {nm(f.get('priority'))}  Status: {nm(f.get('status'))}\n"
+                            f"Components: {', '.join(nm(c) for c in f.get('components') or [])}  Fix versions: {', '.join(nm(c) for c in f.get('fixVersions') or [])}\n"
+                            f"Environment: {f.get('environment') or ''}\nDescription:\n{str(f.get('description') or '')[:8000]}\n" + ("Comments:\n" + "\n".join(cm) if cm else ""))
+            except Exception: pass
+        if not jira: jira = f"Key: {key.upper()}\nSummary: {pr.get('story', '')}\n(JIRA details could not be fetched - use the key to look the ticket up if you can.)"
+        steps = _ei_steps_read(d)
+        full = (prompt_t + "\n\n=== JIRA ===\n" + jira
+                + (("\n=== Steps to reproduce ===\n" + "\n".join(f"{i}. {t}" for i, t in enumerate(steps, 1))) if steps else "")
+                + f"\n\n=== Application ===\nApplication: {appn or 'unknown'}\n" + (f"Source code: {proj}\n" if proj else "") + (app_info + "\n" if app_info else ""))
+        _AI_JOBS_DIR.mkdir(parents=True, exist_ok=True)
+        pf = _AI_JOBS_DIR / f"prompt_{_uuid_mod.uuid4().hex}.txt"
+        pf.write_text(full, encoding="utf-8")
+        add_dir = f" --add-dir '{proj}'" if proj and Path(proj).exists() and "claude" in command.lower() else ""
+        ps_cmd = f"Set-Location '{workspace}'; Get-Content -Raw -Encoding UTF8 '{pf}' | {command}{add_dir} -p --verbose --output-format stream-json"
+        header = f"$ {command}{add_dir} -p\n\n--- prompt ---\n{full}\n--------------\n"
+        jid = _spawn_job("ei_rca", ps_cmd, header, f"ei_rca/{typ}/{key.upper()}", appn or "DWB", f"RCA {key.upper()}", project=proj)
+        return jsonify({"ok": True, "job_id": jid})
+
+    # ── Fix Implementation with Claude + the DWB build / deploy / validate loop (Implement Fix / Build & Deploy / Validate / AutoFix) ──
+    _EI_FIX_STATE = {}                                     # "TYPE/KEY" -> AutoFix runtime state
+
+    def _ei_fix_file(d): return _ei_stage_dir(d, "fix_implementation") / "fix_settings.json"
+
+    def _ei_fix_cfg(d):
+        """Effective settings = stage rules (defaults) + per work item values (test, module, approvals ...)."""
+        dflt = {"command": _ei_rule_value("fix_implementation", "Fix Agent Command", ""), "prompt": _ei_rule_value("fix_implementation", "Fix Prompt", _EI_FIX_PROMPT),
+                "restricted": _ei_rule_value("fix_implementation", "Restricted Paths", _EI_FIX_RESTRICTED),
+                "max_iter": _ei_rule_value("fix_implementation", "Max AutoFix Iterations", "5"),
+                "test": "", "test_module": "", "approve_restricted": False, "with_deps": False, "extra": ""}
+        try: ov = _ei_json.loads(_ei_fix_file(d).read_text(encoding="utf-8"))
+        except Exception: ov = {}
+        eff = dict(dflt); eff.update({k: ov[k] for k in dflt if k in ov})
+        return eff
+
+    def _ei_fix_repo(typ, key):
+        pr = _ei_project(typ, key) or {}
+        appn = (pr.get("application") or "Payor").strip()
+        proj = ""
+        try: proj = (_read_app_local_path(appn) if appn else "") or (_it_srcdir(appn.lower()) if appn else "")
+        except Exception: pass
+        return appn, proj
+
+    def _ei_fix_guess_test(d):
+        """Find `Class#method` / `Class.method` in the reproduction stage text (the failing test named in the ticket)."""
+        txt = ""
+        for f in (d / "analysis.json", d / "reproduction" / "notes.md", d / "reproduction" / "output.md"):
+            try: txt += f.read_text(encoding="utf-8") + "\n"
+            except Exception: pass
+        m = _ei_re.search(r"\b([A-Z][A-Za-z0-9_]*Tests?)[#.]([a-z][A-Za-z0-9_]*)\b", txt)
+        return f"{m.group(1)}#{m.group(2)}" if m else ""
+
+    def _ei_fix_changes(proj):
+        """Files changed in the working tree (vs HEAD), the Maven modules they belong to and the dependents of those modules."""
+        files = []
+        if not proj or not Path(proj).exists(): return files, [], {}
+        rc, root = _git(proj, "rev-parse", "--show-toplevel")
+        if rc != 0: return files, [], {}
+        _, st = _git(proj, "status", "--porcelain", "-uall")
+        _, ns = _git(proj, "diff", "--numstat", "HEAD")
+        stat = {}
+        for ln in ns.splitlines():
+            p_ = ln.split("\t")
+            if len(p_) == 3: stat[p_[2]] = (p_[0], p_[1])
+        for ln in st.splitlines():
+            m_ = _ei_re.match(r"^\s*(\S{1,2})\s+(.+)$", ln)          # _git() strips the output, so the first line may have lost its leading blank
+            if not m_: continue
+            f = m_.group(2).split(" -> ")[-1].strip().strip('"')
+            a, r = stat.get(f, ("", ""))
+            files.append({"file": f, "state": m_.group(1), "added": a, "removed": r})
+        rootp = Path(root.strip())
+        mods = []
+        for fl in files:
+            top = fl["file"].split("/")[0]
+            fl["module"] = top if (rootp / top / "pom.xml").exists() else ""
+            if fl["module"] and fl["module"] not in mods: mods.append(fl["module"])
+        return files, mods, _ei_fix_dependents(rootp, mods)
+
+    def _ei_fix_dependents(root, mods):
+        """module -> modules (of the same repo) that depend on it directly or transitively (pom <artifactId> inside <dependencies>)."""
+        deps = {}
+        names = [p.parent.name for p in root.glob("*/pom.xml")]
+        for n in names:
+            try: pom = (root / n / "pom.xml").read_text(encoding="utf-8")
+            except Exception: continue
+            m = _ei_re.search(r"<dependencies>(.*?)</dependencies>", _ei_re.sub(r"<dependencyManagement>.*?</dependencyManagement>", "", pom, flags=_ei_re.S), _ei_re.S)
+            deps[n] = {a for a in _ei_re.findall(r"<artifactId>([^<]+)</artifactId>", m.group(1) if m else "") if a in names and a != n}
+        out = {}
+        for m_ in mods:
+            seen, todo = set(), [m_]
+            while todo:
+                cur = todo.pop()
+                for n, ds in deps.items():
+                    if cur in ds and n not in seen: seen.add(n); todo.append(n)
+            out[m_] = sorted(seen)
+        return out
+
+    def _ei_fix_restricted_hits(files, restricted):
+        pats = [x.strip() for x in restricted.replace("\n", ";").split(";") if x.strip()]
+        return [f["file"] for f in files if any(p in f["file"] for p in pats)]
+
+    def _ei_fix_job(typ, key, kind):
+        best = None
+        if _AI_JOBS_DIR.exists():
+            for jf in _AI_JOBS_DIR.glob("*.json"):
+                j = _job_load(jf.stem)
+                if j and j.get("filepath") == f"ei_fix/{typ}/{key.upper()}/{kind}" and (best is None or j.get("created", 0) > best.get("created", 0)): best = j
+        return _job_refresh(best["id"]) if best else None
+
+    def _ei_fix_jira(key, pr):
+        creds, _e = _jira_creds()
+        if creds:
+            try:
+                import requests as _rq, urllib3 as _u3
+                from requests.auth import HTTPBasicAuth as _ba
+                _u3.disable_warnings()
+                r = _rq.get(f"{creds['base_url']}/rest/api/2/issue/{key.upper()}", params={"fields": "summary,description,comment"},
+                            auth=_ba(creds["email"], creds["api_token"]), headers={"Accept": "application/json"}, timeout=20, verify=False)
+                if r.status_code == 200:
+                    f = r.json().get("fields") or {}
+                    cm = [f"- {(c.get('author') or {}).get('displayName', '')}: {str(c.get('body') or '')[:1200]}" for c in ((f.get("comment") or {}).get("comments") or [])[-8:]]
+                    return f"Key: {key.upper()}\nSummary: {f.get('summary') or ''}\nDescription:\n{str(f.get('description') or '')[:6000]}\n" + ("Comments:\n" + "\n".join(cm) if cm else "")
+            except Exception: pass
+        return f"Key: {key.upper()}\nSummary: {pr.get('story', '')}\n(JIRA details could not be fetched.)"
+
+    def _ei_fix_start_agent(typ, key, d, cfg, last_failure=""):
+        """Start the Claude job that edits the repository. Returns (job_id, error)."""
+        ai = _read_ai_agent_config()
+        workspace = ai.get("Workspace", "").strip()
+        command = (cfg["command"] or ai.get("Command", "")).strip()
+        if not workspace or not command: return None, "Workspace or Command not configured in AI_Agent.xlsx (or set the 'Fix Agent Command' rule)"
+        appn, proj = _ei_fix_repo(typ, key)
+        if not proj or not Path(proj).exists(): return None, f"Source folder of {appn} not found"
+        pr = _ei_project(typ, key) or {}
+        rca = ""
+        try: rca = (_ei_json.loads((d / "analysis.json").read_text(encoding="utf-8")).get("root_cause") or {}).get("output", "")
+        except Exception: pass
+        steps = _ei_steps_read(d)
+        rc, br = _git(proj, "branch", "--show-current")
+        restricted = cfg["restricted"]
+        full = (cfg["prompt"] + "\n\n=== JIRA ===\n" + _ei_fix_jira(key, pr)
+                + (("\n=== Root cause analysis ===\n" + rca[:8000]) if rca.strip() else "")
+                + (("\n=== Steps to reproduce ===\n" + "\n".join(f"{i}. {t}" for i, t in enumerate(steps, 1))) if steps else "")
+                + f"\n\n=== Failing test (must pass after the fix) ===\n{cfg['test'] or 'not set'}" + (f"  (module {cfg['test_module']})" if cfg["test_module"] else "")
+                + f"\n\n=== Repository ===\nPath: {proj}\nBranch: {br.strip()}\n"
+                + ("Restricted paths (" + ("APPROVED - you may edit them if the fix needs it" if cfg["approve_restricted"] else "NOT approved - do not edit them; say so if the fix needs them") + "): " + restricted + "\n")
+                + (("\n=== Extra instructions ===\n" + cfg["extra"] + "\n") if cfg["extra"].strip() else "")
+                + (("\n=== The previous attempt failed validation - fix this ===\n" + last_failure[-6000:] + "\n") if last_failure else ""))
+        _AI_JOBS_DIR.mkdir(parents=True, exist_ok=True)
+        pf = _AI_JOBS_DIR / f"prompt_{_uuid_mod.uuid4().hex}.txt"
+        pf.write_text(full, encoding="utf-8")
+        add_dir = f" --add-dir '{proj}'" if "claude" in command.lower() else ""
+        ps = f"Set-Location '{workspace}'; Get-Content -Raw -Encoding UTF8 '{pf}' | {command}{add_dir} -p --verbose --output-format stream-json"
+        jid = _spawn_job("ei_fix", ps, f"$ {command}{add_dir} -p\n\n--- prompt ---\n{full}\n--------------\n", f"ei_fix/{typ}/{key.upper()}/agent", appn, f"Fix {key.upper()}", project=proj)
+        return jid, ""
+
+    def _ei_fix_start_build(typ, key, mods, with_deps):
+        sc = str(PAYOR_SCRIPTS)
+        lines = [f"Set-Location '{sc}'", "$ok = $true"]
+        for m_ in mods:
+            lines.append(f"if ($ok) {{ Write-Output '=== build {m_} ==='; node build_module.js {m_} -st{' -dist' if with_deps else ''}; if ($LASTEXITCODE -ne 0) {{ $ok = $false }} }}")
+        for m_ in mods:
+            lines.append(f"if ($ok) {{ Write-Output '=== deploy {m_} (stops and restarts the server) ==='; node deploy_jar.js {m_}; if ($LASTEXITCODE -ne 0) {{ $ok = $false }} }}")
+        lines.append("if ($ok) { $cn = (docker ps --format '{{.Names}}' | Where-Object { $_ -like 'payer-tc*' } | Select-Object -First 1); "
+                     "Write-Output \"=== waiting for 'Server startup in' in claimserver.log of $cn ===\"; $up = $false; "
+                     "for ($i = 0; $i -lt 60 -and -not $up; $i++) { Start-Sleep -Seconds 10; $n = docker exec $cn bash -c \"grep -c 'Server startup in' /home/weblogic/domains/healthedge/claimserver/logs/claimserver.log\" 2>$null; if ([int]($n | Select-Object -Last 1) -gt 0) { $up = $true } }; "
+                     "if ($up) { Write-Output 'Server started' } else { Write-Output 'Server did not start in 10 minutes'; $ok = $false } }")
+        lines.append("if ($ok) { cmd /c exit 0 } else { cmd /c exit 1 }")
+        appn, proj = _ei_fix_repo(typ, key)
+        return _spawn_job("ei_fix", "; ".join(lines), f"$ build + deploy {', '.join(mods)}\n\n", f"ei_fix/{typ}/{key.upper()}/build", appn, f"Build & deploy {key.upper()}", project=proj)
+
+    def _ei_fix_start_validate(typ, key, cfg):
+        sc = str(PAYOR_SCRIPTS)
+        mod = f" --module {cfg['test_module']}" if cfg["test_module"] else ""
+        appn, proj = _ei_fix_repo(typ, key)
+        return _spawn_job("ei_fix", f"Set-Location '{sc}'; node local_regression.js {cfg['test']}{mod} --timeout 900", f"$ lprt {cfg['test']}{mod}\n\n",
+                          f"ei_fix/{typ}/{key.upper()}/validate", appn, f"Validate {key.upper()}", project=proj)
+
+    def _ei_fix_view(j, tail=12000):
+        if not j: return None
+        v = _job_view(j)
+        return {"id": j["id"], "status": v["status"], "output": v["output"][-tail:], "created": j.get("created", 0)}
+
+    def _ei_fix_passed(j):
+        """Validation passed = job finished OK and Maven reports no failures."""
+        if not j or j.get("status") != "done": return False
+        out = _job_view(j)["output"]
+        return "BUILD SUCCESS" in out and _ei_re.search(r"Tests run: [1-9]\d*, Failures: 0, Errors: 0", out) is not None
+
+    def _ei_fix_valid_item(typ, key):
+        if typ not in [t["type"] for t in _ei_config()[0]] or not _EI_KEY.match(key): return None
+        d = _ei_dir(typ, key)
+        return d if _ei_wf_path(d).exists() else None
+
+    @app.route("/api/project-management/ei/item/<typ>/<key>/fix", methods=["GET", "PUT"])
+    def api_ei_fix(typ, key):
+        """GET: settings, repository / branch, edited files, impacted modules (+ dependents), restricted-path hits, the latest agent / build / validate jobs and AutoFix state.
+        PUT: save the per work item settings (failing test, test module, approvals, extra instructions ...)."""
+        d = _ei_fix_valid_item(typ, key)
+        if d is None: return jsonify({"ok": False, "error": "Unknown work item"}), 404
+        if request.method == "PUT":
+            b = request.get_json() or {}
+            cfg = _ei_fix_cfg(d)
+            for k in ("command", "prompt", "restricted", "max_iter", "test", "test_module", "extra"): 
+                if k in b: cfg[k] = str(b[k] or "").strip()
+            for k in ("approve_restricted", "with_deps"):
+                if k in b: cfg[k] = bool(b[k])
+            _ei_fix_file(d).write_text(_ei_json.dumps(cfg, indent=1), encoding="utf-8")
+        cfg = _ei_fix_cfg(d)
+        if not cfg["test"]:
+            g = _ei_fix_guess_test(d)
+            if g: cfg["test"] = g
+        appn, proj = _ei_fix_repo(typ, key)
+        branch = ""
+        if proj and Path(proj).exists(): branch = _git(proj, "branch", "--show-current")[1].strip()
+        files, mods, deps = _ei_fix_changes(proj)
+        st = _EI_FIX_STATE.get(f"{typ}/{key.upper()}") or {}
+        return jsonify({"ok": True, "settings": cfg, "application": appn, "repo": proj, "branch": branch, "files": files, "modules": mods, "dependents": deps,
+                        "restricted_hits": _ei_fix_restricted_hits(files, cfg["restricted"]),
+                        "agent": _ei_fix_view(_ei_fix_job(typ, key, "agent")), "build": _ei_fix_view(_ei_fix_job(typ, key, "build")),
+                        "validate": _ei_fix_view(_ei_fix_job(typ, key, "validate")), "autofix": {k: st.get(k) for k in ("running", "iteration", "max", "phase", "result", "log")} if st else None})
+
+    def _ei_fix_busy(typ, key):
+        return any((j := _ei_fix_job(typ, key, k)) and j.get("status") == "running" for k in ("agent", "build", "validate")) or bool((_EI_FIX_STATE.get(f"{typ}/{key.upper()}") or {}).get("running"))
+
+    @app.route("/api/project-management/ei/item/<typ>/<key>/fix/<action>", methods=["POST"])
+    def api_ei_fix_action(typ, key, action):
+        """action = implement | build | validate | autofix | abort."""
+        d = _ei_fix_valid_item(typ, key)
+        if d is None: return jsonify({"ok": False, "error": "Unknown work item"}), 404
+        cfg = _ei_fix_cfg(d)
+        b = request.get_json() or {}
+        for k in ("test", "test_module"):
+            if b.get(k): cfg[k] = str(b[k]).strip()
+        if not cfg["test"]: cfg["test"] = _ei_fix_guess_test(d)
+        appn, proj = _ei_fix_repo(typ, key)
+        files, mods, deps = _ei_fix_changes(proj)
+        hits = _ei_fix_restricted_hits(files, cfg["restricted"])
+        sk = f"{typ}/{key.upper()}"
+        if action == "abort":
+            (_EI_FIX_STATE.setdefault(sk, {}))["abort"] = True
+            for k in ("agent", "build", "validate"):
+                j = _ei_fix_job(typ, key, k)
+                if j and j.get("status") == "running": api_sonar_ai_abort(j["id"])
+            return jsonify({"ok": True})
+        if _ei_fix_busy(typ, key): return jsonify({"ok": False, "error": "A fix / build / validation run is already in progress - abort it first"})
+        if action == "implement":
+            jid, err = _ei_fix_start_agent(typ, key, d, cfg)
+            return jsonify({"ok": bool(jid), "error": err, "job_id": jid})
+        if action in ("build", "autofix") or action == "validate":
+            if action != "build" and not cfg["test"]: return jsonify({"ok": False, "error": "Set the failing test (Class#method) first"})
+        if action == "build":
+            if not mods: return jsonify({"ok": False, "error": "No edited module to build"})
+            if hits and not cfg["approve_restricted"]: return jsonify({"ok": False, "error": "Restricted paths were edited: " + ", ".join(hits) + ". Approve them first (checkbox) or revert them."})
+            return jsonify({"ok": True, "job_id": _ei_fix_start_build(typ, key, mods, bool(b.get("with_deps", cfg["with_deps"])))})
+        if action == "validate":
+            return jsonify({"ok": True, "job_id": _ei_fix_start_validate(typ, key, cfg)})
+        if action == "autofix":
+            try: mx = max(1, min(15, int(cfg["max_iter"] or 5)))
+            except ValueError: mx = 5
+            st = _EI_FIX_STATE[sk] = {"running": True, "abort": False, "iteration": 0, "max": mx, "phase": "starting", "result": "", "log": []}
+
+            def _wait(jid):
+                while True:
+                    time.sleep(4)
+                    j = _job_refresh(jid)
+                    if st["abort"]: return None
+                    if not j or j.get("status") != "running": return j
+
+            def _say(msg):
+                st["log"].append(f"{datetime.now().strftime('%H:%M:%S')} {msg}"); st["log"] = st["log"][-60:]
+
+            def _loop():
+                last = ""
+                try:
+                    for it in range(1, mx + 1):
+                        st["iteration"] = it
+                        c = _ei_fix_cfg(d)
+                        if not c["test"]: c["test"] = cfg["test"]; c["test_module"] = c["test_module"] or cfg["test_module"]
+                        st["phase"] = "Claude is fixing"; _say(f"iteration {it}/{mx}: Implement Fix")
+                        jid, err = _ei_fix_start_agent(typ, key, d, c, last)
+                        if not jid: st["result"] = "error: " + err; return
+                        j = _wait(jid)
+                        if j is None or j.get("status") != "done": st["result"] = "aborted" if st["abort"] else "agent failed"; return
+                        fl, md, _dp = _ei_fix_changes(proj)
+                        if not md: last = "The agent made no file change. Make the fix."; _say("no files changed"); continue
+                        h = _ei_fix_restricted_hits(fl, c["restricted"])
+                        if h and not c["approve_restricted"]:
+                            st["result"] = "waiting for approval of restricted paths: " + ", ".join(h); _say(st["result"]); return
+                        st["phase"] = "building & deploying " + ", ".join(md); _say(st["phase"])
+                        j = _wait(_ei_fix_start_build(typ, key, md, bool(c["with_deps"])))
+                        if j is None: st["result"] = "aborted"; return
+                        if j.get("status") != "done":
+                            last = "Build / deploy failed:\n" + _job_view(j)["output"][-5000:]; _say("build / deploy failed"); continue
+                        st["phase"] = "validating " + c["test"]; _say(st["phase"])
+                        j = _wait(_ei_fix_start_validate(typ, key, c))
+                        if j is None: st["result"] = "aborted"; return
+                        if _ei_fix_passed(j): st["result"] = f"fixed after {it} iteration(s)"; _say(st["result"]); return
+                        last = "Validation of " + c["test"] + " failed:\n" + _job_view(j)["output"][-5000:]; _say("validation failed")
+                    st["result"] = f"not fixed after {mx} iterations"
+                except Exception as ex:
+                    st["result"] = "error: " + str(ex)
+                finally:
+                    st["running"] = False; st["phase"] = "finished"; _say("AutoFix " + (st["result"] or "ended"))
+            _threading.Thread(target=_loop, daemon=True).start()
+            return jsonify({"ok": True})
+        return jsonify({"ok": False, "error": "Unknown action"}), 400
 
     def _ei_rule_value(sid, rule, default):
         try: return next((r["value"] for r in _ei_rules_load(sid)[1] if r["rule"] == rule and r["value"].strip()), default)
