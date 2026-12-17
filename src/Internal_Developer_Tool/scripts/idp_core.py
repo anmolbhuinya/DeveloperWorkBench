@@ -35065,6 +35065,24 @@ sys.exit(out.channel.recv_exit_status())
             ws.delete_rows(r)
         return _ds_edit(fn)
 
+    @app.route("/api/project-management/sprint/daily-status/jira-summary")
+    def api_ds_jira_summary():
+        """Summary (story title) of a JIRA ticket, to auto-populate the Story of a Daily Status row."""
+        import re as _r
+        k = (request.args.get("key") or "").strip().upper()
+        if not _r.fullmatch(r"[A-Z][A-Z0-9]+-\d+", k): return jsonify({"ok": False, "error": "Not a JIRA id"})
+        creds, err = _jira_creds()
+        if not creds: return jsonify({"ok": False, "error": err or "JIRA credentials are not configured"})
+        try:
+            import requests as _rq, urllib3 as _u3
+            from requests.auth import HTTPBasicAuth as _ba
+            _u3.disable_warnings()
+            r = _rq.get(f"{creds['base_url']}/rest/api/2/issue/{k}", params={"fields": "summary"}, auth=_ba(creds["email"], creds["api_token"]),
+                        headers={"Accept": "application/json"}, timeout=15, verify=False)
+        except Exception as ex: return jsonify({"ok": False, "error": f"JIRA not reachable: {ex}"})
+        if r.status_code != 200: return jsonify({"ok": False, "error": f"JIRA returned {r.status_code} for {k}"})
+        return jsonify({"ok": True, "summary": (r.json().get("fields") or {}).get("summary") or ""})
+
     @app.route("/api/project-management/sprint/open", methods=["POST"])
     def api_tm_sprint_open():
         import subprocess as _sp
