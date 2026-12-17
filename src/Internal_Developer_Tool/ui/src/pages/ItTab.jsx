@@ -53,6 +53,7 @@ export default function ItTab({ appName, scope = 'local', vmIp = '' }) {
   const [base,         setBase]         = useState('')
   const [changedTotal, setChangedTotal] = useState(0)
   const [changedMeths, setChangedMeths] = useState(c0.changedMeths || [])
+  const [findingNew,   setFindingNew]   = useState(false)
   const [recent,       setRecent]       = useState(!!c0.recent)   // "Recent IT": only tests changed on this branch
   const [resultsFor,   setResultsFor]   = useState(null)   // the class query the current list belongs to
   const parsed = parseSearch(q)
@@ -90,8 +91,16 @@ export default function ItTab({ appName, scope = 'local', vmIp = '' }) {
         } else { setClasses([]); setTotal(0); setLoadErr(d.error || 'Failed to load classes') }
       } catch (e) { if (!stale) setLoadErr(String(e)) }
       if (!stale) setSearching(false)
+      if (!stale && !recent && !stale) {                 // second pass: find the ITs added / changed on the feature branch and float them to the top (the list stays usable meanwhile)
+        setFindingNew(true)
+        try {
+          const d2 = await (await fetch(vq(`${API}/classes?q=${encodeURIComponent(parsed.cls)}&changes=1`))).json()
+          if (!stale && d2.ok) { setClasses(d2.classes); setTotal(d2.total); setBase(d2.base || ''); setChangedTotal(d2.changed_total || 0) }
+        } catch { /* keep the plain list */ }
+        if (!stale) setFindingNew(false)
+      }
     }, 200)
-    return () => { stale = true; clearTimeout(t) }
+    return () => { stale = true; clearTimeout(t); setFindingNew(false) }
   }, [parsed.cls, cfg, API, recent, vmIp])
 
   // "Class.method", "Class#method", "pkg.Class.method" or "pkg.Class#method": filter the class and the method too
@@ -246,6 +255,25 @@ export default function ItTab({ appName, scope = 'local', vmIp = '' }) {
   // status colour of the class / method that was last run (the target is read from the job label "running Cls#method")
   const tgt = (term?.label || '').match(/^(?:running|debugging) ([^#\s]+)(?:#(.+))?$/)
   const stFor = (cls, m) => term && tgt && tgt[1] === cls && (m === undefined || !tgt[2] || tgt[2] === m) ? stColor : null
+  // per-method colour: a method run colours that method; a class run colours each method by its own result in the Maven log
+  // (running: only the class is busy; finished: failed methods red, the others green - nothing when no test was executed, e.g. a build failure)
+  const failedMeths = (() => {
+    const t = term?.text || '', f = new Set(); let m
+    const a = /([\w$]+)(?:\([\w.$]+\))?\s+Time elapsed:[^\n]*<<<\s*(?:FAILURE|ERROR)/g
+    while ((m = a.exec(t))) f.add(m[1])
+    const b = /^\[ERROR\]\s+(?:[\w.$]+\.)?([\w$]+):\d+/gm
+    while ((m = b.exec(t))) f.add(m[1])
+    return f
+  })()
+  const ranTests = /Tests run:\s*\d+/.test(term?.text || '')
+  const methColor = m => {
+    if (!term || !tgt || tgt[1] !== selected?.cls) return null
+    if (tgt[2]) return tgt[2] === m ? stColor : null
+    if (term.state === 'running') return null
+    if (term.state === 'done') return '#2E7D32'
+    if (term.state === 'aborted' || !ranTests) return null
+    return failedMeths.has(m) ? '#B71C1C' : '#2E7D32'
+  }
   const stTitle = !term ? '' : term.state === 'running' ? `Maven is ${term.label}…` : term.state === 'done' ? `✅ Passed: ${term.label}`
     : term.state === 'aborted' ? '⛔ Aborted' : `❌ Failed: ${term.label}`
 
@@ -344,6 +372,8 @@ export default function ItTab({ appName, scope = 'local', vmIp = '' }) {
             <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>
               {searching ? 'Searching…' : `${total} class${total !== 1 ? 'es' : ''}${total > classes.length ? ` (showing ${classes.length})` : ''}`}
               {recent && <span style={{ color: '#E65100', fontWeight: 600 }}> · changed vs {base || 'base'}</span>}
+              {findingNew && <span style={{ color: '#E65100', fontWeight: 600 }}> · <span className="spinner" style={{ width: 9, height: 9, borderWidth: 1.5, verticalAlign: 'middle' }} /> finding latest ITs added in this feature branch…</span>}
+              {!findingNew && !recent && changedTotal > 0 && <span style={{ color: '#E65100', fontWeight: 600 }}> · {changedTotal} added / changed on this branch shown first</span>}
             </div>
           </div>
           {loadErr && <div style={{ padding: 12, color: '#B71C1C', fontSize: 12 }}>{loadErr}</div>}
@@ -387,9 +417,9 @@ export default function ItTab({ appName, scope = 'local', vmIp = '' }) {
               <div style={{ maxHeight: 380, overflow: 'auto' }}>
                 {shownMethods.map(m => (
                   <div key={m} style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '5px 12px', borderBottom: '1px solid var(--border)', fontSize: 12,
-                    background: stFor(selected.cls, m) ? stBg : exactMeth(m) ? 'rgba(0,150,136,0.20)' : changedMeths.includes(m) ? 'rgba(255,193,7,0.18)' : 'transparent',
-                    borderLeft: stFor(selected.cls, m) ? `4px solid ${stColor}` : exactMeth(m) ? '4px solid #00897B' : changedMeths.includes(m) ? '3px solid #FFA000' : '3px solid transparent' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}><span style={{ flex: 1, fontFamily: 'monospace', wordBreak: 'break-all', fontWeight: changedMeths.includes(m) || exactMeth(m) ? 700 : 400 }}>{m}</span>{stFor(selected.cls, m) && <span style={{ fontSize: 9.5, fontWeight: 700, padding: '1px 7px', borderRadius: 8, background: stColor, color: '#fff' }}>{{ '#1565C0': 'RUNNING', '#2E7D32': 'SUCCESS', '#E65100': 'ABORTED', '#B71C1C': 'FAILURE' }[stColor]}</span>}
+                    background: methColor(m) ? ({ '#2E7D32': 'rgba(46,125,50,0.16)', '#1565C0': 'rgba(21,101,192,0.14)', '#E65100': 'rgba(230,81,0,0.16)', '#B71C1C': 'rgba(183,28,28,0.16)' })[methColor(m)] : exactMeth(m) ? 'rgba(0,150,136,0.20)' : changedMeths.includes(m) ? 'rgba(255,193,7,0.18)' : 'transparent',
+                    borderLeft: methColor(m) ? `4px solid ${methColor(m)}` : exactMeth(m) ? '4px solid #00897B' : changedMeths.includes(m) ? '3px solid #FFA000' : '3px solid transparent' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}><span style={{ flex: 1, fontFamily: 'monospace', wordBreak: 'break-all', fontWeight: changedMeths.includes(m) || exactMeth(m) ? 700 : 400 }}>{m}</span>{methColor(m) && <span style={{ fontSize: 9.5, fontWeight: 700, padding: '1px 7px', borderRadius: 8, background: methColor(m), color: '#fff' }}>{{ '#1565C0': 'RUNNING', '#2E7D32': 'SUCCESS', '#E65100': 'ABORTED', '#B71C1C': 'FAILURE' }[methColor(m)]}</span>}
                     {exactMeth(m) && <span style={{ fontSize: 9.5, fontWeight: 700, padding: '1px 7px', borderRadius: 8, background: '#00897B', color: '#fff' }}>EXACT MATCH</span>}
                     {changedMeths.includes(m) && <span style={{ fontSize: 9.5, fontWeight: 700, color: '#E65100' }}>{selected?.changed === 'new' ? 'NEW' : 'CHANGED'}</span>}</div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>

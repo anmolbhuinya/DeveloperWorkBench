@@ -39488,7 +39488,7 @@ sys.exit(out.channel.recv_exit_status())
         toks = str(request.args.get("q") or "").lower().split()
         recent = request.args.get("recent") in ("1", "true")
         # git diff only runs for "Recent IT"; plain search stays a fast in-memory filter
-        changes, base = _it_changes(app_name) if recent else ({}, "")
+        changes, base = _it_changes(app_name) if (recent or request.args.get("changes") in ("1", "true")) else ({}, "")   # the plain list is returned at once; the UI asks again with changes=1 to float the branch's ITs to the top
         items = []
         for c in _it_index(app_name, modules):
             name, fq = c["cls"].lower(), c["fqcn"].lower()
@@ -39500,7 +39500,7 @@ sys.exit(out.channel.recv_exit_status())
             # rank: class name starts with the query, then class name contains it, then package-only matches
             rank = 3 if not toks else (0 if name.startswith(toks[0]) else 1 if all(t in name for t in toks) else 2)
             items.append({**c, "changed": ("new" if ch["whole"] else "modified") if ch else "", "_r": rank})
-        items.sort(key=lambda c: (c["_r"], c["cls"].lower()))
+        items.sort(key=lambda c: (0 if c["changed"] else 1, c["_r"], c["cls"].lower()))   # new / modified ITs of the feature branch first
         for c in items:
             c.pop("_r", None)
         return jsonify({"ok": True, "total": len(items), "classes": items[:200], "base": base,
