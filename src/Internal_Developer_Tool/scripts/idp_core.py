@@ -30080,7 +30080,7 @@ done
                       "Make the smallest correct change, edit files only (do NOT commit, push or switch branch, and do not edit the failing test unless it is wrong). "
                       "Do not touch restricted paths unless they are marked approved. When finished, reply with: 1) what you changed (file by file), 2) why, 3) modules impacted.")
     _EI_FIX_RULE_KEYS = [("Fix Agent Command", ""), ("Fix Prompt", _EI_FIX_PROMPT), ("Restricted Paths", _EI_FIX_RESTRICTED), ("Max AutoFix Iterations", "5")]
-    _EI_RULE_DEFAULTS = {"reproduction": [("Steps to Reproduce Title", "Steps to Reproduce"), ("Rovo Command", "acli rovodev run")],
+    _EI_RULE_DEFAULTS = {"reproduction": [("Steps to Reproduce Title", "Steps to Reproduce"), ("Rovo Command", "acli rovodev run"), ("TWG Command", "")],
                          "root_cause": [("RCA Agent Command", ""), ("RCA Prompt", _EI_RCA_PROMPT), ("RCA Application Info", "")],
                          "fix_implementation": list(_EI_FIX_RULE_KEYS)}
 
@@ -30175,6 +30175,38 @@ done
         except PermissionError: return jsonify({"ok": False, "error": "bug_reproduction_steps.xlsx is open in another program - close it and retry"})
         return jsonify({"ok": True, "steps": _ei_steps_read(d), "file": str(_ei_steps_file(d))})
 
+    def _ei_twg_path():
+        """TWG CLI (Atlassian Teamwork Graph): rule 'TWG Command' of the Reproduction Analysis stage, else PATH, else the default per-user install."""
+        c = _ei_rule_value("reproduction", "TWG Command", "").strip()
+        if c: return c
+        w = shutil.which("twg")
+        if w: return w
+        f = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "twg" / "bin" / "twg.exe"
+        return str(f) if f.exists() else ""
+
+    def _ei_adf_text(o):
+        """Plain text of an Atlassian Document Format node (or a string)."""
+        if isinstance(o, str): return o
+        if isinstance(o, list): return "".join(_ei_adf_text(x) for x in o)
+        if isinstance(o, dict):
+            t = o.get("text", "") if o.get("type") == "text" else _ei_adf_text(o.get("content", []))
+            return t + ("\n" if o.get("type") in ("paragraph", "heading", "listItem", "codeBlock", "hardBreak") else "")
+        return ""
+
+    def _ei_twg_jira(key):
+        """(summary, description, comments text) of a JIRA ticket through `twg jira workitem get` (no JIRA API token needed); ('', '', '') when twg is missing / not signed in."""
+        t = _ei_twg_path()
+        if not t: return "", "", ""
+        try:
+            r = subprocess.run([t, "jira", "workitem", "get", key.upper(), "--comments", "-o", "json", "--output-summary", "none"], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=90, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            data = _ei_json.loads(r.stdout)["data"]
+            it = data[0] if isinstance(data, list) else data
+            cm = (it.get("comments") or (it.get("comment") or {}).get("comments") or [])[-10:]
+            return (it.get("summary") or "", _ei_adf_text(it.get("description")).strip(),
+                    "\n".join(f"- {(c.get('author') or {}).get('displayName', '')}: {_ei_adf_text(c.get('body')).strip()[:1200]}" for c in cm))
+        except Exception: return "", "", ""
+
     # ── Generate IT: Rovo (Atlassian Rovo Dev CLI) writes an integration test from the JIRA ticket into a chosen module / package ──
     _EI_PKG_RE = _ei_re.compile(r"^[A-Za-z_]\w*(\.[A-Za-z_]\w*)*$")
 
@@ -30228,9 +30260,9 @@ done
         troot = src / mod / "src" / "test" / "java"
         target = troot / pkg.replace(".", "/") / (cls + ".java") if not auto else None
         if target and target.exists(): return jsonify({"ok": False, "error": f"{cls}.java already exists in that package"})
-        creds, err = _jira_creds()
-        summary = desc = ""
-        if creds:                                              # JIRA ticket = the context given to Rovo
+        summary, desc, comments = _ei_twg_jira(key)         # JIRA ticket (through the TWG CLI) = the context given to the agent
+        creds, err = _jira_creds() if not summary else (None, "")
+        if creds:                                              # fallback: JIRA REST with the API token
             try:
                 import requests as _rq, urllib3 as _u3
                 from requests.auth import HTTPBasicAuth as _ba
@@ -30243,6 +30275,7 @@ done
         steps = _ei_steps_read(_ei_dir(typ, key))
         prompt = (f"Write a JUnit integration test class for JIRA ticket {key.upper()} that reproduces the reported bug.\n"
                   f"Ticket summary: {summary}\nTicket description:\n{desc[:4000]}\n"
+                  + (f"Ticket comments:\n{comments[:4000]}\n" if comments else "") +
                   f"Steps to reproduce:\n" + "\n".join(f"{i}. {t}" for i, t in enumerate(steps, 1)) + "\n"
                   + (f"The class must be `{pkg}.{cls}` in module `{mod}`. " if not auto else
                      f"The class is named `{cls}` and goes into module `{mod}` (src/test/java). Study the existing tests of that module and choose the package where this test fits best "
@@ -30250,10 +30283,21 @@ done
                   f"Follow the conventions of the existing integration tests in that module "
                   f"(base classes, annotations, test data set-up). The test must FAIL while the bug exists. "
                   f"Reply with the complete Java source of the class only, in one ```java code block.")
-        cmd = _shl.split(_ei_rule_value("reproduction", "Rovo Command", "acli rovodev run"), posix=False) + [prompt]
-        try: p = _sp.run(cmd, cwd=str(src), capture_output=True, text=True, timeout=900)
-        except FileNotFoundError: return jsonify({"ok": False, "error": "Rovo Dev CLI (acli) was not found. Install it and sign in, or set the 'Rovo Command' rule of the Reproduction Analysis stage.", "prompt": prompt})
-        except _sp.TimeoutExpired: return jsonify({"ok": False, "error": "Rovo did not answer within 15 minutes"})
+        rovo = _shl.split(_ei_rule_value("reproduction", "Rovo Command", "acli rovodev run"), posix=False)
+        agent = "Rovo Dev"
+        try:
+            if shutil.which(rovo[0]):
+                p = _sp.run(rovo + [prompt], cwd=str(src), capture_output=True, text=True, timeout=900)
+            else:
+                # Rovo Dev CLI (acli) is not installed: the TWG CLI only reads Atlassian data (it is used above for the JIRA context),
+                # so the class is written by the agent of AI_Agent.xlsx (Claude), run in the source folder with the prompt on stdin
+                ai = _read_ai_agent_config(); command = ai.get("Command", "").strip()
+                if not command: return jsonify({"ok": False, "error": "Rovo Dev CLI (acli) was not found and no agent Command is configured in AI_Agent.xlsx. Install acli, set the 'Rovo Command' rule or configure the agent.", "prompt": prompt})
+                agent = command.split()[0]
+                p = _sp.run(["powershell.exe", "-NoProfile", "-Command", f"[Console]::OutputEncoding = [Text.Encoding]::UTF8; $input | {command} -p"], input=prompt, cwd=str(src),
+                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
+        except FileNotFoundError: return jsonify({"ok": False, "error": "The agent command was not found. Install Rovo Dev CLI (acli) or set the 'Rovo Command' rule of the Reproduction Analysis stage.", "prompt": prompt})
+        except _sp.TimeoutExpired: return jsonify({"ok": False, "error": f"{agent} did not answer within 15 minutes"})
         out = (p.stdout or "") + ("\n" + p.stderr if p.returncode else "")
         m = _ei_re.search(r"```(?:java)?\s*\n(.*?)```", out, _ei_re.S)
         code = m.group(1) if m else (out if _ei_re.search(r"\bclass\s+" + cls + r"\b", out) else "")
@@ -30391,14 +30435,38 @@ done
         m = _ei_re.search(r"\b([A-Z][A-Za-z0-9_]*Tests?)[#.]([a-z][A-Za-z0-9_]*)\b", txt)
         return f"{m.group(1)}#{m.group(2)}" if m else ""
 
-    def _ei_fix_changes(proj):
+    _ei_fix_cache = {}
+    _ei_fix_lock = _threading.Lock()
+
+    def _ei_fix_changes(proj, fresh=False):
+        """Cached (10 s) and serialised: every git command takes ~15 s on this repo, so concurrent polls must share one computation."""
+        import time as _tm
+        if not proj or not Path(proj).exists(): return [], [], {}
+        with _ei_fix_lock:
+            hit = _ei_fix_cache.get(proj)
+            if hit and not fresh and _tm.time() - hit[0] < 10: return hit[1]
+            res = _ei_fix_changes_raw(proj)
+            _ei_fix_cache[proj] = (_tm.time(), res)
+            return res
+
+    def _ei_fix_branch(proj):
+        hit = _ei_fix_cache.get(("branch", proj))
+        import time as _tm
+        if hit and _tm.time() - hit[0] < 60: return hit[1]
+        b = _git(proj, "branch", "--show-current")[1].strip() if proj and Path(proj).exists() else ""
+        _ei_fix_cache[("branch", proj)] = (_tm.time(), b)
+        return b
+
+    def _ei_fix_changes_raw(proj):
         """Files changed in the working tree (vs HEAD), the Maven modules they belong to and the dependents of those modules."""
+        from concurrent.futures import ThreadPoolExecutor as _TPE
         files = []
-        if not proj or not Path(proj).exists(): return files, [], {}
-        rc, root = _git(proj, "rev-parse", "--show-toplevel")
+        with _TPE(max_workers=3) as ex:                    # the three git calls are independent: run them side by side
+            f_root = ex.submit(_git, proj, "rev-parse", "--show-toplevel")
+            f_st = ex.submit(_git, proj, "status", "--porcelain", "-uall")
+            f_ns = ex.submit(_git, proj, "diff", "--numstat", "HEAD")
+            rc, root = f_root.result(); _, st = f_st.result(); _, ns = f_ns.result()
         if rc != 0: return files, [], {}
-        _, st = _git(proj, "status", "--porcelain", "-uall")
-        _, ns = _git(proj, "diff", "--numstat", "HEAD")
         stat = {}
         for ln in ns.splitlines():
             p_ = ln.split("\t")
@@ -30552,11 +30620,12 @@ done
             g = _ei_fix_guess_test(d)
             if g: cfg["test"] = g
         appn, proj = _ei_fix_repo(typ, key)
-        branch = ""
-        if proj and Path(proj).exists(): branch = _git(proj, "branch", "--show-current")[1].strip()
-        files, mods, deps = _ei_fix_changes(proj)
+        quick = request.args.get("quick") in ("1", "true")          # instant first paint: settings + jobs; the git based part follows
+        c_ = _ei_fix_cache.get(proj)
+        branch = (_ei_fix_cache.get(("branch", proj)) or (0, ""))[1] if quick else _ei_fix_branch(proj)
+        files, mods, deps = (c_[1] if c_ else ([], [], {})) if quick else _ei_fix_changes(proj)
         st = _EI_FIX_STATE.get(f"{typ}/{key.upper()}") or {}
-        return jsonify({"ok": True, "settings": cfg, "application": appn, "repo": proj, "branch": branch, "files": files, "modules": mods, "dependents": deps,
+        return jsonify({"ok": True, "pending": quick and not c_, "settings": cfg, "application": appn, "repo": proj, "branch": branch, "files": files, "modules": mods, "dependents": deps,
                         "restricted_hits": _ei_fix_restricted_hits(files, cfg["restricted"]),
                         "agent": _ei_fix_view(_ei_fix_job(typ, key, "agent")), "build": _ei_fix_view(_ei_fix_job(typ, key, "build")),
                         "validate": _ei_fix_view(_ei_fix_job(typ, key, "validate")), "autofix": {k: st.get(k) for k in ("running", "iteration", "max", "phase", "result", "log")} if st else None})
@@ -30575,7 +30644,7 @@ done
             if b.get(k): cfg[k] = str(b[k]).strip()
         if not cfg["test"]: cfg["test"] = _ei_fix_guess_test(d)
         appn, proj = _ei_fix_repo(typ, key)
-        files, mods, deps = _ei_fix_changes(proj)
+        files, mods, deps = _ei_fix_changes(proj, fresh=True)
         hits = _ei_fix_restricted_hits(files, cfg["restricted"])
         sk = f"{typ}/{key.upper()}"
         if action == "abort":
