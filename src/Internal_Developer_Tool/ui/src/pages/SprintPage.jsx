@@ -527,6 +527,13 @@ function DailyStatusPanel({ file, jiraUrlFn }) {
   const load = () => fetch(`${API}?file=${encodeURIComponent(file)}`).then(r => r.json()).then(d => d.ok ? setData(d) : setErr(d.error)).catch(() => setErr('Request failed'))
   useEffect(() => { setData(null); setErr(''); load() }, [file])
   const open = (r, day) => { setFull(true); setEdit({ r, day }); setDraft(r.cells[day] || ''); setFj(r.jira); setFs(r.story); setSaveErr('') }
+  const openToday = r => open(r, data.days.includes(today) ? today : data.days[data.days.length - 1])
+  const fillStory = async () => {                              // JIRA id typed -> story from the ticket
+    const id = fj.trim().toUpperCase()
+    if (!/^[A-Z][A-Z0-9]+-\d+$/.test(id)) return
+    const d = await fetch(`${API}/jira-summary?key=${id}`).then(x => x.json()).catch(() => null)
+    if (d && d.ok) setFs(d.summary); else if (d) setSaveErr(d.error)
+  }
   const openAdd = () => { setFull(false); setEdit({ add: true }); setFn(''); setFr('Dev'); setFj(''); setFs(''); setSaveErr('') }
   const done = async d => { setBusy(false); if (d.ok) { setEdit(null); await load() } else setSaveErr(d.error || 'Not saved') }
   const save = async () => {
@@ -566,7 +573,7 @@ function DailyStatusPanel({ file, jiraUrlFn }) {
           <tbody>
             {rows.map(r => (
               <tr key={r.row}>
-                <td style={{ ...td, position: 'sticky', left: 0, background: 'var(--surface)', fontWeight: 600, zIndex: 1 }}>{r.person}</td>
+                <td onClick={() => openToday(r)} title="Click for today's status" style={{ ...td, position: 'sticky', left: 0, background: 'var(--surface)', fontWeight: 600, zIndex: 1, cursor: 'pointer' }}>{r.person}</td>
                 <td style={{ ...td, textAlign: 'center' }}><button title="Delete row" onClick={() => { setSaveErr(''); setDelRow(r) }} style={{ border: 'none', background: 'none', cursor: 'pointer', color: '#c62828', fontSize: 13 }}>🗑</button></td>
                 <td style={td}>{link(r.jira)}</td>
                 <td style={td}>{r.story}</td>
@@ -600,6 +607,10 @@ function DailyStatusPanel({ file, jiraUrlFn }) {
           <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)', zIndex: 3300, display: 'flex', alignItems: 'center', justifyContent: 'center' }} onClick={() => !busy && setEdit(null)}>
             <div onClick={e => e.stopPropagation()} style={{ ...(full ? { width: '98vw', height: '96vh', maxHeight: '96vh' } : { width: 900, maxWidth: '94vw', maxHeight: '90vh', minHeight: add ? 0 : 520 }), display: 'flex', flexDirection: 'column', overflow: 'auto', background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 8, padding: 16, boxShadow: '0 8px 30px rgba(0,0,0,0.4)' }}>
               <div style={{ display: 'flex', alignItems: 'center' }}><b style={{ fontSize: 14 }}>{add ? 'Add row' : r.person}</b><button onClick={() => setFull(f => !f)} title={full ? 'Back to standard size' : 'Full screen'} style={{ marginLeft: 'auto', border: 'none', background: 'none', cursor: 'pointer', color: 'var(--text)', fontSize: 15 }}>{full ? '🗗' : '⛶'}</button><button onClick={() => setEdit(null)} style={{ marginLeft: 8, border: 'none', background: 'none', cursor: 'pointer', color: 'var(--text)' }}>✕</button></div>
+              {!add && <div style={{ display: 'flex', gap: 2, overflowX: 'auto', margin: '8px 0 0', borderBottom: '1px solid var(--border)' }}>
+                {data.rows.map(x => <button key={x.row} onClick={() => x.row !== r.row && open(x, day)} title={x.story}
+                  style={{ border: '1px solid var(--border)', borderBottom: 'none', borderRadius: '6px 6px 0 0', padding: '4px 10px', fontSize: 12, whiteSpace: 'nowrap', cursor: 'pointer', color: 'var(--text)', background: x.row === r.row ? 'var(--primary,#1976d2)' : 'var(--surface2)', ...(x.row === r.row ? { color: '#fff' } : {}) }}>{x.person}{x.jira ? ' · ' + x.jira : ''}</button>)}
+              </div>}
               {add ? (
                 <div style={{ display: 'flex', gap: 8, margin: '10px 0 6px' }}>
                   <input list="ds-people" value={fn} onChange={e => setFn(e.target.value)} placeholder="Developer / QA name" style={{ ...inp, flex: 1 }} autoFocus />
@@ -608,7 +619,7 @@ function DailyStatusPanel({ file, jiraUrlFn }) {
                 </div>) : null}
               <div style={{ display: 'flex', gap: 8, margin: '8px 0' }}>
                 <label style={{ width: 170, fontSize: 11 }}>JIRA ticket {!add && fj && link(fj) && <span>· {link(fj)}</span>}
-                  <input value={fj} onChange={e => setFj(e.target.value)} placeholder="e.g. PAYOR-123" style={inp} /></label>
+                  <input value={fj} onChange={e => setFj(e.target.value)} onBlur={fillStory} onKeyDown={e => e.key === 'Enter' && fillStory()} placeholder="e.g. PAYOR-123" style={inp} /></label>
                 <label style={{ flex: 1, fontSize: 11 }}>Story<input value={fs} onChange={e => setFs(e.target.value)} style={inp} /></label>
               </div>
               {!add && prev && <div style={{ marginBottom: 10 }}>
