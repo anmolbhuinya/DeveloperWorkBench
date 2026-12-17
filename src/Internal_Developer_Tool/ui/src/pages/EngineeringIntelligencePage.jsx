@@ -414,7 +414,7 @@ function ReproSteps({ itemKey, typ }) {
     setItF({ busy: false, packages: r.ok ? r.packages : [], msg: r.ok ? '' : r.error })
   }
   const genIt = async () => {
-    setItF({ busy: true, msg: 'Rovo is writing the integration test - this can take a few minutes…', ok: false, prompt: '' })
+    setItF({ busy: true, msg: 'AI is writing the integration test - this can take a few minutes…', ok: false, prompt: '' })
     const r = await api(`${itUrl}/generate-it`, 'POST', { module: it.module, package: it.auto ? '' : it.pkg, class_name: it.cls, auto: !!it.auto })
     setItF({ busy: false, ok: r.ok, msg: r.ok ? `Created ${r.fqcn} - ${r.file}` : r.error, prompt: r.prompt || '', fqcn: r.ok ? r.fqcn : '', app: r.ok ? r.application : '' })
   }
@@ -432,7 +432,7 @@ function ReproSteps({ itemKey, typ }) {
         <b style={{ fontSize: 14 }}>🧪 Steps to reproduce</b>
         <button className="btn btn-sm" style={{ marginLeft: 'auto' }} disabled={busy} onClick={fromJira}>{busy ? 'Reading JIRA…' : '⬇ Populate from JIRA'}</button>
         <button className="btn btn-sm" onClick={() => save([...(steps || []), ''])}>＋ Add step</button>
-        <button className="btn btn-sm" title="Rovo (Atlassian) writes an integration test from the JIRA ticket and the steps" onClick={() => it ? setIt(null) : openIt()}>🤖 Generate IT</button>
+        <button className="btn btn-sm" title="AI (Rovo Dev, or the configured agent when acli is not installed) writes an integration test from the JIRA ticket and the steps" onClick={() => it ? setIt(null) : openIt()}>🤖 Generate IT</button>
       </div>
       {it && (
         <div style={{ border: '1px dashed var(--border)', borderRadius: 6, padding: 8, marginBottom: 8 }}>
@@ -446,12 +446,12 @@ function ReproSteps({ itemKey, typ }) {
                 : <PkgTree packages={it.packages} value={it.pkg} onPick={p => setItF({ pkg: p })} />}
             </div>
             <input value={it.cls} onChange={e => setItF({ cls: e.target.value })} placeholder="Class name" style={{ ...field, width: 170 }} />
-            <button className="btn btn-sm btn-primary" disabled={it.busy || !it.module || (!it.auto && !it.pkg.trim()) || !it.cls.trim()} onClick={genIt}>{it.busy ? 'Working…' : 'Generate with Rovo'}</button>
+            <button className="btn btn-sm btn-primary" disabled={it.busy || !it.module || (!it.auto && !it.pkg.trim()) || !it.cls.trim()} onClick={genIt}>{it.busy ? 'Working…' : 'Generate with AI'}</button>
           </div>
           {it.msg && <div style={{ fontSize: 12, marginTop: 6, color: it.ok ? '#2e7d32' : 'var(--text-muted)' }}>{it.msg}</div>}
           {it.ok && it.fqcn && it.app && <button className="btn btn-sm btn-primary" style={{ marginTop: 6 }}
             onClick={() => nav2(`/local-app/${it.app}`, { state: { openTab: 'it', itClass: it.fqcn, from: 'ei', returnTo: loc.pathname, openStage: 'reproduction', backLabel: `${itemKey} · Reproduction Analysis` } })}>▶ Execute in App › IT</button>}
-          {it.prompt && <textarea readOnly value={it.prompt} rows={5} style={{ ...field, width: '100%', marginTop: 6 }} title="Prompt - paste it into Rovo manually" />}
+          {it.prompt && <textarea readOnly value={it.prompt} rows={5} style={{ ...field, width: '100%', marginTop: 6 }} title="Prompt - paste it into your AI tool manually" />}
         </div>)}
       {steps === null ? <span className="spinner" style={{ width: 12, height: 12, borderWidth: 1.5 }} /> : steps.length === 0 ? <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>No steps yet - populate from JIRA or add them manually.</div> :
         steps.map((t, i) => (
@@ -537,13 +537,28 @@ function FixPanel({ itemKey, typ }) {
     if (!r.ok) return
     setD(r); if (!keepForm) setS(r.settings)
   }, [url])
-  useEffect(() => { load(false); timer.current = setInterval(() => load(true), 4000); return () => clearInterval(timer.current) }, [itemKey])
+  const inflight = useRef(false)
+  const busyRef = useRef(false), lastBusy = useRef(false)
+  // instant first paint without git (it takes ~15 s on a big repo), then the full state; polling only while something runs
+  useEffect(() => {
+    let dead = false
+    api(url + '?quick=1').then(r => { if (!dead && r.ok) { setD(r); setS(r.settings) } })
+    load(false)
+    timer.current = setInterval(async () => {
+      if (!busyRef.current) { if (lastBusy.current) { lastBusy.current = false; setTimeout(() => load(true), 11000) } return }   // one more refresh once the work has finished (the git result is cached for 10 s)
+      lastBusy.current = true
+      if (inflight.current) return
+      inflight.current = true; await load(true); inflight.current = false
+    }, 4000)
+    return () => { dead = true; clearInterval(timer.current) }
+  }, [itemKey])
   const act = async (a, body) => { setMsg(''); const r = await api(`${url}/${a}`, 'POST', body || {}); if (!r.ok) setMsg(r.error); load(true) }
   const save = async () => { const r = await api(url, 'PUT', s); if (r.ok) { setD(r); setS(r.settings); setMsg('Saved for this work item') } else setMsg(r.error) }
   if (!d || !s) return <div style={{ margin: '12px 0' }}><span className="spinner" style={{ width: 14, height: 14 }} /></div>
   const run = j => j?.status === 'running'
   const af = d.autofix
   const busy = run(d.agent) || run(d.build) || run(d.validate) || af?.running
+  busyRef.current = !!busy
   const pass = d.validate?.status === 'done' && /BUILD SUCCESS/.test(d.validate.output || '') && /Tests run: [1-9]\d*, Failures: 0, Errors: 0/.test(d.validate.output || '')
   const col = j => !j ? 'var(--text-muted)' : j.status === 'running' ? '#1565c0' : j.status === 'done' ? '#2e7d32' : '#c62828'
   const ta = { ...field, width: '100%', fontFamily: 'inherit' }
@@ -555,7 +570,7 @@ function FixPanel({ itemKey, typ }) {
   return (
     <div style={{ border: '1px solid var(--border)', borderLeft: '4px solid #00838f', borderRadius: 8, padding: '10px 14px', margin: '12px 0', background: 'var(--surface)' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-        <b style={{ fontSize: 14 }}>🛠 Fix with Claude + DWB</b>
+        <b style={{ fontSize: 14 }}>🛠 Fix with AI</b>
         <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{d.application} · branch <code>{d.branch || '?'}</code></span>
         <button className="btn btn-sm" style={{ marginLeft: 'auto' }} onClick={() => setOpen(o => !o)}>{open ? 'Hide' : 'Settings'}</button>
       </div>
