@@ -39055,6 +39055,163 @@ sys.exit(out.channel.recv_exit_status())
         except Exception as e:
             return jsonify({"ok": False, "error": str(e)})
 
+    # ── Git Push (Branch Management panel) + remote branch / pull request creation (Pull Requests tab) ──────────────
+    def _gp_src(app_name):
+        src = _it_srcdir(app_name)
+        if not src or not Path(src).exists(): return None
+        return src
+
+    def _gp_clean(src, paths):
+        """Repo-relative, forward-slash pathspecs only (no absolute paths, no '..')."""
+        out = []
+        for x in paths or []:
+            x = str(x).replace("\\", "/").strip().strip("/")
+            if x and not x.startswith("-") and ".." not in x.split("/") and not Path(x).is_absolute(): out.append(x)
+        return out
+
+    def _gp_repo(src):
+        rc, url = _mr_git(src, "remote", "get-url", "origin", timeout=15)
+        m = _jre.search(r"github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?\s*$", url.strip()) if rc == 0 else None
+        return (m.group(1), m.group(2)) if m else (None, None)
+
+    def _gp_gh(method, path, **kw):
+        """GitHub call with the git credential; when that account has no access to the repo (404/401/403), retry with the secrets.xlsx token."""
+        r, e = _gh_push_call(method, path, **kw)
+        if (r is None or r.status_code in (401, 403, 404)) and _scm_github_token():
+            import requests as _rq
+            try:
+                r2 = _rq.request(method, "https://api.github.com" + path, headers={"Authorization": "token " + _scm_github_token(), "Accept": "application/vnd.github+json"}, timeout=60, verify=False, **kw)
+                if r2.status_code < 400 or r is None: return r2, ""
+            except Exception: pass
+        return r, e
+
+    def _gp_pr(own, rp, branch):
+        if not own: return None, ""
+        r, e = _gp_gh("GET", f"/repos/{own}/{rp}/pulls", params={"head": f"{own}:{branch}", "state": "open"})
+        if r is None: return None, e
+        if r.status_code != 200: return None, f"GitHub {r.status_code}: {r.text[:150]}"
+        prs = r.json()
+        if not prs: return None, ""
+        q = prs[0]
+        return {"number": q["number"], "title": q["title"], "body": q.get("body") or "", "html_url": q["html_url"], "base": q["base"]["ref"]}, ""
+
+    @app.route("/api/local-app/<app_name>/git-push/status", methods=["GET"])
+    def api_gp_status(app_name):
+        src = _gp_src(app_name)
+        if not src: return jsonify({"ok": False, "error": "Project source folder not found - set the branch / clone the project first."})
+        rc, cur = _mr_git(src, "rev-parse", "--abbrev-ref", "HEAD", timeout=15)
+        cur = cur.strip() if rc == 0 else ""
+        branch = (request.args.get("branch") or cur).strip()
+        if not _jre.fullmatch(r"[A-Za-z0-9_./@{}+-]+", branch) or branch.startswith("-"): return jsonify({"ok": False, "error": "Invalid branch name"})
+        out = {"ok": True, "current": cur, "branch": branch, "release": _mr_release_branch(app_name)}
+        jm = _jre.search(r"[A-Za-z][A-Za-z0-9]+-\d+", branch)
+        out["jira"] = jm.group(0).upper() if jm else ""
+        out["local_exists"] = _mr_git(src, "rev-parse", "--verify", "-q", f"refs/heads/{branch}", timeout=15)[0] == 0
+        rc, ls = _mr_git(src, "ls-remote", "--heads", "origin", branch, timeout=40)
+        out["remote_exists"] = rc == 0 and bool(ls.strip())
+        out["remote_checked"] = rc == 0
+        out["has_upstream"] = branch == cur and _mr_git(src, "rev-parse", "--abbrev-ref", "@{u}", timeout=15)[0] == 0
+        own, rp = _gp_repo(src)
+        out["repo"] = f"{own}/{rp}" if own else ""
+        out["pr"], out["pr_error"] = _gp_pr(own, rp, branch) if out["remote_exists"] else (None, "")
+        files = []
+        if request.args.get("files", "1") != "0" and branch == cur:
+            import subprocess as _sp
+            _r = _sp.run(["git", "-C", src, "-c", "core.quotepath=false", "status", "--porcelain=v1", "-z", "-uall"], capture_output=True, timeout=120,
+                         creationflags=getattr(_sp, "CREATE_NO_WINDOW", 0))                    # not _mr_git: its strip() would eat the leading space of " M path"
+            rc, st = _r.returncode, _r.stdout.decode("utf-8", "replace")
+            parts = st.split("\0") if rc == 0 else []
+            i = 0
+            while i < len(parts):
+                e = parts[i]; i += 1
+                if len(e) < 4: continue
+                xy, path = e[:2], e[3:]
+                if xy[0] in "RC": i += 1                       # the old name follows
+                files.append({"path": path, "x": xy[0], "y": xy[1], "status": "U" if xy == "??" else ("D" if "D" in xy else ("A" if "A" in xy else "M"))})
+        out["files"] = files
+        return jsonify(out)
+
+    @app.route("/api/local-app/<app_name>/git-push/revert", methods=["POST"])
+    def api_gp_revert(app_name):
+        src = _gp_src(app_name)
+        if not src: return jsonify({"ok": False, "error": "Project source folder not found"})
+        paths = _gp_clean(src, (request.get_json() or {}).get("paths"))
+        if not paths: return jsonify({"ok": False, "error": "Nothing selected"})
+        log = []
+        _mr_git(src, "reset", "-q", "--", *paths, timeout=120)
+        rc, tr = _mr_git(src, "-c", "core.quotepath=false", "diff", "--name-only", "-z", "--", *paths, timeout=120)
+        tracked = [x for x in tr.split("\0") if x] if rc == 0 else []
+        for k in range(0, len(tracked), 100):
+            rc, o = _mr_git(src, "checkout", "--", *tracked[k:k + 100], timeout=120); log.append(o)
+            if rc != 0: return jsonify({"ok": False, "error": "Revert failed: " + o[:300]})
+        rc, o = _mr_git(src, "clean", "-fdq", "--", *paths, timeout=120)
+        if rc != 0: return jsonify({"ok": False, "error": "Removing new files failed: " + o[:300]})
+        return jsonify({"ok": True})
+
+    def _gp_publish(src, branch):
+        return _mr_git(src, "push", "--set-upstream", "origin", branch, timeout=300)
+
+    @app.route("/api/local-app/<app_name>/git-push/push", methods=["POST"])
+    def api_gp_push(app_name):
+        src = _gp_src(app_name)
+        if not src: return jsonify({"ok": False, "error": "Project source folder not found"})
+        b = request.get_json() or {}
+        paths, msg = _gp_clean(src, b.get("paths")), str(b.get("message") or "").strip()
+        if not paths: return jsonify({"ok": False, "error": "Select at least one file or folder"})
+        if not msg: return jsonify({"ok": False, "error": "Commit message is required"})
+        rc, cur = _mr_git(src, "rev-parse", "--abbrev-ref", "HEAD", timeout=15)
+        cur = cur.strip()
+        if rc != 0 or cur == "HEAD": return jsonify({"ok": False, "error": "Not on a branch (detached HEAD)"})
+        if _re_team.match(r"(?i)^(master|main|develop|release[-/_.].*|release)$", cur) or cur == _mr_release_branch(app_name):
+            return jsonify({"ok": False, "error": f"'{cur}' is a protected / release branch - commit on a feature branch"})
+        log = []
+        _mr_git(src, "reset", "-q", timeout=60)                           # only the selected files go into the commit
+        rc, o = _mr_git(src, "add", "-A", "--", *paths, timeout=180); log.append("$ git add\n" + o)
+        if rc != 0: return jsonify({"ok": False, "error": "git add failed", "log": "\n".join(log)})
+        if _mr_git(src, "diff", "--cached", "--quiet", timeout=60)[0] == 0: return jsonify({"ok": False, "error": "Nothing to commit in the selection"})
+        rc, o = _mr_git(src, "commit", "-m", msg, timeout=300); log.append("$ git commit\n" + o)
+        if rc != 0: return jsonify({"ok": False, "error": "git commit failed", "log": "\n".join(log)})
+        if _mr_git(src, "rev-parse", "--abbrev-ref", "@{u}", timeout=15)[0] == 0:
+            rc, o = _mr_git(src, "push", timeout=300); log.append("$ git push\n" + o)
+        else:                                                              # no upstream yet: create the remote branch
+            rc, o = _gp_publish(src, cur); log.append(f"$ git push --set-upstream origin {cur}\n" + o)
+        if rc != 0: return jsonify({"ok": False, "error": "Committed locally, but git push failed", "log": "\n".join(log), "committed": True})
+        return jsonify({"ok": True, "log": "\n".join(log)})
+
+    @app.route("/api/local-app/<app_name>/git-push/publish", methods=["POST"])
+    def api_gp_publish(app_name):
+        """Create the remote branch (git push --set-upstream origin <branch>) for a local branch."""
+        src = _gp_src(app_name)
+        branch = str((request.get_json() or {}).get("branch") or "").strip()
+        if not src: return jsonify({"ok": False, "error": "Project source folder not found - the branch needs a local clone"})
+        if not _jre.fullmatch(r"[A-Za-z0-9_./@{}+-]+", branch) or branch.startswith("-"): return jsonify({"ok": False, "error": "Invalid branch name"})
+        if _mr_git(src, "rev-parse", "--verify", "-q", f"refs/heads/{branch}", timeout=15)[0] != 0:
+            return jsonify({"ok": False, "error": f"Branch '{branch}' does not exist in the local clone"})
+        rc, o = _gp_publish(src, branch)
+        return jsonify({"ok": rc == 0, "error": "" if rc == 0 else "git push failed", "log": o})
+
+    @app.route("/api/local-app/<app_name>/git-push/pr", methods=["POST"])
+    def api_gp_pr(app_name):
+        """Create a pull request (default base = the release branch) or, when one exists, update its title / description."""
+        src = _gp_src(app_name)
+        b = request.get_json() or {}
+        branch, base, title, body = (str(b.get(k) or "").strip() for k in ("branch", "base", "title", "body"))
+        body = str(b.get("body") or "")
+        if not src: return jsonify({"ok": False, "error": "Project source folder not found"})
+        own, rp = _gp_repo(src)
+        if not own: return jsonify({"ok": False, "error": "origin is not a GitHub repository"})
+        pr, e = _gp_pr(own, rp, branch)
+        if e: return jsonify({"ok": False, "error": e})
+        if pr:
+            r, e = _gp_gh("PATCH", f"/repos/{own}/{rp}/pulls/{pr['number']}", json={"title": title or pr["title"], "body": body})
+        else:
+            if not base or not title: return jsonify({"ok": False, "error": "Base branch and title are required"})
+            r, e = _gp_gh("POST", f"/repos/{own}/{rp}/pulls", json={"title": title, "head": branch, "base": base, "body": body})
+        if r is None: return jsonify({"ok": False, "error": e})
+        if r.status_code not in (200, 201): return jsonify({"ok": False, "error": f"GitHub {r.status_code}: " + (r.json().get("message", "") if r.headers.get("content-type", "").startswith("application/json") else r.text[:200]) + " " + str((r.json().get("errors") or [""])[0] if r.headers.get("content-type", "").startswith("application/json") else "")})
+        q = r.json()
+        return jsonify({"ok": True, "created": not pr, "pr": {"number": q["number"], "title": q["title"], "body": q.get("body") or "", "html_url": q["html_url"], "base": q["base"]["ref"]}})
+
     @app.route("/api/it/<scope>/<app_name>/config", methods=["GET"])
     def api_it_config_get(scope, app_name):
         modules, props = _it_load(scope, app_name)
