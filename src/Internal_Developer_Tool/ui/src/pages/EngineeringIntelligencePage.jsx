@@ -362,6 +362,25 @@ function ReproSteps({ itemKey, typ }) {
   const [steps, setSteps] = useState(null)
   const [msg, setMsg] = useState('')
   const [busy, setBusy] = useState(false)
+  const [it, setIt] = useState(null)                               // Generate IT: { modules, packages, module, pkg, cls, busy, msg, ok, prompt }
+  const itUrl = `${API}/item/${encodeURIComponent(typ)}/${itemKey}`
+  const setItF = p => setIt(v => ({ ...v, ...p }))
+  const openIt = async () => {
+    setIt({ busy: true, modules: [], packages: [], module: '', pkg: '', cls: '' })
+    const r = await api(`${itUrl}/it-targets`)
+    setIt(r.ok ? { modules: r.modules, packages: [], module: r.modules[0] || '', pkg: '', cls: r.class_name, msg: r.modules.length ? '' : `No integration test modules are configured for ${r.application} (it_config.xlsx).` } : { modules: [], packages: [], msg: r.error })
+    if (r.ok && r.modules[0]) pickMod(r.modules[0], r.class_name)
+  }
+  const pickMod = async (m, cls) => {
+    setItF({ module: m, pkg: '', packages: [], busy: true, ...(cls ? { cls } : {}) })
+    const r = await api(`${itUrl}/it-targets?module=${encodeURIComponent(m)}`)
+    setItF({ busy: false, packages: r.ok ? r.packages : [], msg: r.ok ? '' : r.error })
+  }
+  const genIt = async () => {
+    setItF({ busy: true, msg: 'Rovo is writing the integration test - this can take a few minutes…', ok: false, prompt: '' })
+    const r = await api(`${itUrl}/generate-it`, 'POST', { module: it.module, package: it.pkg, class_name: it.cls })
+    setItF({ busy: false, ok: r.ok, msg: r.ok ? `Created ${r.fqcn} - ${r.file}` : r.error, prompt: r.prompt || '' })
+  }
   useEffect(() => { api(url).then(r => setSteps(r.ok ? r.steps : [])) }, [itemKey])
   const save = async next => { setSteps(next); const r = await api(url, 'PUT', { steps: next }); if (!r.ok) setMsg(r.error) }
   const fromJira = async () => {
@@ -376,7 +395,20 @@ function ReproSteps({ itemKey, typ }) {
         <b style={{ fontSize: 14 }}>🧪 Steps to reproduce</b>
         <button className="btn btn-sm" style={{ marginLeft: 'auto' }} disabled={busy} onClick={fromJira}>{busy ? 'Reading JIRA…' : '⬇ Populate from JIRA'}</button>
         <button className="btn btn-sm" onClick={() => save([...(steps || []), ''])}>＋ Add step</button>
+        <button className="btn btn-sm" title="Rovo (Atlassian) writes an integration test from the JIRA ticket and the steps" onClick={() => it ? setIt(null) : openIt()}>🤖 Generate IT</button>
       </div>
+      {it && (
+        <div style={{ border: '1px dashed var(--border)', borderRadius: 6, padding: 8, marginBottom: 8 }}>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+            <select value={it.module} onChange={e => pickMod(e.target.value)} style={field} title="Integration test module"><option value="">Module…</option>{it.modules.map(m => <option key={m}>{m}</option>)}</select>
+            <input list="ei-it-pkgs" value={it.pkg} onChange={e => setItF({ pkg: e.target.value })} placeholder="package (pick or type)" style={{ ...field, width: 300 }} />
+            <datalist id="ei-it-pkgs">{it.packages.map(p => <option key={p} value={p} />)}</datalist>
+            <input value={it.cls} onChange={e => setItF({ cls: e.target.value })} placeholder="Class name" style={{ ...field, width: 170 }} />
+            <button className="btn btn-sm btn-primary" disabled={it.busy || !it.module || !it.pkg.trim() || !it.cls.trim()} onClick={genIt}>{it.busy ? 'Working…' : 'Generate with Rovo'}</button>
+          </div>
+          {it.msg && <div style={{ fontSize: 12, marginTop: 6, color: it.ok ? '#2e7d32' : 'var(--text-muted)' }}>{it.msg}</div>}
+          {it.prompt && <textarea readOnly value={it.prompt} rows={5} style={{ ...field, width: '100%', marginTop: 6 }} title="Prompt - paste it into Rovo manually" />}
+        </div>)}
       {steps === null ? <span className="spinner" style={{ width: 12, height: 12, borderWidth: 1.5 }} /> : steps.length === 0 ? <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>No steps yet - populate from JIRA or add them manually.</div> :
         steps.map((t, i) => (
           <div key={i} style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 4 }}>

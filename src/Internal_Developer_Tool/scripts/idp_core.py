@@ -30063,7 +30063,7 @@ done
         return jsonify(_ei_item_payload(typ, key))
 
     EI_STAGE_RULES = EI_CFG / "stage_rules"
-    _EI_RULE_DEFAULTS = {"reproduction": [("Steps to Reproduce Title", "Steps to Reproduce")]}
+    _EI_RULE_DEFAULTS = {"reproduction": [("Steps to Reproduce Title", "Steps to Reproduce"), ("Rovo Command", "acli rovodev run")]}
 
     def _ei_rules_file(sid):
         """<stage name>_rules.xlsx e.g. reproduction_analysis_rules.xlsx - rules of a stage at workflow level."""
@@ -30155,6 +30155,90 @@ done
                 _ei_steps_write(d, steps)
         except PermissionError: return jsonify({"ok": False, "error": "bug_reproduction_steps.xlsx is open in another program - close it and retry"})
         return jsonify({"ok": True, "steps": _ei_steps_read(d), "file": str(_ei_steps_file(d))})
+
+    # ── Generate IT: Rovo (Atlassian Rovo Dev CLI) writes an integration test from the JIRA ticket into a chosen module / package ──
+    _EI_PKG_RE = _ei_re.compile(r"^[A-Za-z_]\w*(\.[A-Za-z_]\w*)*$")
+
+    def _ei_it_app(typ, key):
+        pr = _ei_project(typ, key) or {}
+        app = (pr.get("application") or "").strip().lower()
+        return app, pr
+
+    def _ei_it_modules(app):
+        for sc in ("local", "remote"):
+            try:
+                mods, _p = _it_load(sc, app)
+                if mods: return mods
+            except Exception: pass
+        return []
+
+    @app.route("/api/project-management/ei/item/<typ>/<key>/it-targets")
+    def api_ei_it_targets(typ, key):
+        """Integration-test modules (it_config.xlsx of the work item's application) and, for ?module=, the test packages under src/test/java."""
+        if typ not in [t["type"] for t in _ei_config()[0]] or not _EI_KEY.match(key): return jsonify({"ok": False, "error": "Unknown work item"}), 404
+        a, _pr = _ei_it_app(typ, key)
+        if not a: return jsonify({"ok": False, "error": "The work item has no Application (Project Info) - IT modules cannot be located"})
+        mods = _ei_it_modules(a)
+        out = {"ok": True, "application": a, "modules": mods, "packages": [], "class_name": key.title().replace("-", "").replace("_", "") + "IT"}
+        mod = (request.args.get("module") or "").strip()
+        if mod:
+            if mod not in mods: return jsonify({"ok": False, "error": "Unknown module"})
+            root = Path(_it_srcdir(a)) / mod / "src" / "test" / "java"
+            pk = []
+            if root.is_dir():
+                import os as _os
+                for dp, dn, fn in _os.walk(str(root)):
+                    if any(f.endswith(".java") for f in fn):
+                        pk.append(Path(dp).relative_to(root).as_posix().replace("/", "."))
+                    if len(pk) > 800: break
+            out["packages"] = sorted(p for p in pk if p and p != ".")
+        return jsonify(out)
+
+    @app.route("/api/project-management/ei/item/<typ>/<key>/generate-it", methods=["POST"])
+    def api_ei_generate_it(typ, key):
+        """Ask Rovo (acli rovodev run, rule 'Rovo Command' of the Reproduction Analysis stage) to write an IT for the ticket and save it in module/package."""
+        import subprocess as _sp, shlex as _shl
+        if typ not in [t["type"] for t in _ei_config()[0]] or not _EI_KEY.match(key): return jsonify({"ok": False, "error": "Unknown work item"}), 404
+        b = request.get_json() or {}
+        mod, pkg, cls = str(b.get("module") or "").strip(), str(b.get("package") or "").strip(), str(b.get("class_name") or "").strip()
+        a, _pr = _ei_it_app(typ, key)
+        if not a or mod not in _ei_it_modules(a): return jsonify({"ok": False, "error": "Select a configured integration test module"})
+        if not _EI_PKG_RE.match(pkg): return jsonify({"ok": False, "error": "Select / enter a valid Java package"})
+        if not _ei_re.match(r"^[A-Za-z_]\w*$", cls): return jsonify({"ok": False, "error": "Invalid class name"})
+        src = Path(_it_srcdir(a))
+        target = src / mod / "src" / "test" / "java" / pkg.replace(".", "/") / (cls + ".java")
+        if target.exists(): return jsonify({"ok": False, "error": f"{cls}.java already exists in that package"})
+        creds, err = _jira_creds()
+        summary = desc = ""
+        if creds:                                              # JIRA ticket = the context given to Rovo
+            try:
+                import requests as _rq, urllib3 as _u3
+                from requests.auth import HTTPBasicAuth as _ba
+                _u3.disable_warnings()
+                r = _rq.get(f"{creds['base_url']}/rest/api/2/issue/{key.upper()}", params={"fields": "summary,description"},
+                            auth=_ba(creds["email"], creds["api_token"]), headers={"Accept": "application/json"}, timeout=20, verify=False)
+                if r.status_code == 200:
+                    f = r.json().get("fields") or {}; summary = f.get("summary") or ""; desc = f.get("description") if isinstance(f.get("description"), str) else ""
+            except Exception: pass
+        steps = _ei_steps_read(_ei_dir(typ, key))
+        prompt = (f"Write a JUnit integration test class for JIRA ticket {key.upper()} that reproduces the reported bug.\n"
+                  f"Ticket summary: {summary}\nTicket description:\n{desc[:4000]}\n"
+                  f"Steps to reproduce:\n" + "\n".join(f"{i}. {t}" for i, t in enumerate(steps, 1)) + "\n"
+                  f"The class must be `{pkg}.{cls}` in module `{mod}`. Follow the conventions of the existing integration tests in that module "
+                  f"(base classes, annotations, test data set-up). The test must FAIL while the bug exists. "
+                  f"Reply with the complete Java source of the class only, in one ```java code block.")
+        cmd = _shl.split(_ei_rule_value("reproduction", "Rovo Command", "acli rovodev run"), posix=False) + [prompt]
+        try: p = _sp.run(cmd, cwd=str(src), capture_output=True, text=True, timeout=900)
+        except FileNotFoundError: return jsonify({"ok": False, "error": "Rovo Dev CLI (acli) was not found. Install it and sign in, or set the 'Rovo Command' rule of the Reproduction Analysis stage.", "prompt": prompt})
+        except _sp.TimeoutExpired: return jsonify({"ok": False, "error": "Rovo did not answer within 15 minutes"})
+        out = (p.stdout or "") + ("\n" + p.stderr if p.returncode else "")
+        m = _ei_re.search(r"```(?:java)?\s*\n(.*?)```", out, _ei_re.S)
+        code = m.group(1) if m else (out if _ei_re.search(r"\bclass\s+" + cls + r"\b", out) else "")
+        if p.returncode or not code.strip(): return jsonify({"ok": False, "error": "Rovo returned no Java class: " + out.strip()[-400:], "prompt": prompt})
+        if not _ei_re.search(r"^\s*package\s", code, _ei_re.M): code = f"package {pkg};\n\n" + code
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(code.replace("\r\n", "\n"), encoding="utf-8")
+        return jsonify({"ok": True, "file": str(target), "fqcn": f"{pkg}.{cls}"})
 
     def _ei_rule_value(sid, rule, default):
         try: return next((r["value"] for r in _ei_rules_load(sid)[1] if r["rule"] == rule and r["value"].strip()), default)
