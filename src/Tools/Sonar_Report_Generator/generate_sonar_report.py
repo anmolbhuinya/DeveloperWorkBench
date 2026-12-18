@@ -93,16 +93,16 @@ class SonarClient:
         sessions = [self.session] + ([self._direct()] if self.session.proxies else [])
         last = None
         for s in sessions:                         # configured / system proxy first, then a direct connection
-            for attempt in range(3):               # gateway errors and timeouts are often transient
+            for attempt in range(5):               # gateway errors and timeouts are often transient (Sonar busy computing the PR analysis)
                 try:
                     r = s.get(url, params=params, timeout=120, verify=False)
                     if r.status_code in (502, 503, 504):
                         last = requests.exceptions.HTTPError(f"{r.status_code} Server Error for url: {r.url}", response=r)
-                        time.sleep(2 * (attempt + 1)); continue
+                        time.sleep(3 * (attempt + 1)); continue
                     r.raise_for_status()
                     return r.json()
                 except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e:
-                    last = e; time.sleep(2 * (attempt + 1))
+                    last = e; time.sleep(3 * (attempt + 1))
         raise last
 
     def quality_gate(self, component, pr):
@@ -180,6 +180,11 @@ class SonarClient:
             pass
         return {}
 
+def _periods(m):
+    """New-code values of a measure: SonarQube 10.x returns `period` (object), older versions `periods` (list)."""
+    p = m.get('periods') or ([m['period']] if m.get('period') else [])
+    return p
+
 # ── Excel style helpers ───────────────────────────────────────────────────────
 def _fill(hex_color):
     return PatternFill(fill_type='solid', fgColor=hex_color.lstrip('#'))
@@ -250,7 +255,7 @@ def build_summary(wb, component, pr, qg_data, measures_data, pr_info):
         m = mmap.get(key)
         if not m:
             return '—'
-        periods = m.get('periods', [])
+        periods = _periods(m)
         val = periods[0].get('value', m.get('value', '—')) if periods else m.get('value', '—')
         if val is None or val == '':
             return '—'
@@ -534,7 +539,7 @@ def build_metrics(wb, measures_data):
     )
 
     for ri, m in enumerate(measures, 2):
-        periods = m.get('periods', [])
+        periods = _periods(m)
         p_val   = periods[0].get('value', '') if periods else ''
         p_best  = periods[0].get('bestValue', '') if periods else ''
         fill = FILLS['alt'] if ri % 2 == 0 else FILLS['white']

@@ -37849,6 +37849,8 @@ sys.exit(out.channel.recv_exit_status())
             _rl  = raw.lower()
             if "readtimeout" in _rl or "timed out" in _rl or "timeouterror" in _rl:
                 err = "Sonar server timed out — check network / VPN connectivity."
+            elif "504" in _rl or "503" in _rl or "502" in _rl or "gateway" in _rl:
+                err = "Sonar server (or a gateway in front of it) did not answer - it stayed unavailable after several retries (also tried without proxy). Try again in a minute; if it persists, check the Sonar URL in Configure and VPN / network."
             elif "connectionerror" in _rl or "connection refused" in _rl or "connection reset" in _rl:
                 err = "Could not connect to Sonar server — check network / VPN connectivity."
             elif "sslerror" in _rl or "certificate" in _rl:
@@ -38027,7 +38029,19 @@ sys.exit(out.channel.recv_exit_status())
             for _row in sheets.get("Summary", []):
                 if _row and str(_row[0]).strip() == "AI Coverage Increase" and len(_row) > 1:
                     coverage_ai = _row[1]
-            return jsonify({"ok": True, "qg_status": qg_status, "issues": issues, "metrics": metrics,
+            conditions, _srows = [], sheets.get("Summary", [])
+            for _i, _row in enumerate(_srows):                      # quality gate conditions table of the Summary sheet
+                if len(_row) >= 5 and _row[0].strip() == "Metric" and _row[1].strip() == "Status":
+                    for _c in _srows[_i + 1:]:
+                        if len(_c) < 5 or not ("OK" in _c[1] or "FAIL" in _c[1] or "⚠" in _c[1]): break
+                        conditions.append({"metric": _c[0], "ok": "OK" in _c[1] and "FAIL" not in _c[1], "actual": _c[2], "threshold": _c[3], "comparator": _c[4]})
+                    break
+            if cov_src != "new code":                                # old reports lack the new-code value in the Metrics sheet: the gate condition has it
+                _nc = next((c for c in conditions if c["metric"] == "new_coverage"), None)
+                try:
+                    if _nc: coverage, cov_src = float(_nc["actual"]), "new code"
+                except (TypeError, ValueError): pass
+            return jsonify({"ok": True, "qg_status": qg_status, "issues": issues, "metrics": metrics, "conditions": conditions,
                             "coverage_ai": coverage_ai, "coverage": coverage, "coverage_source": cov_src,
                             "coverage_requirement": _coverage_requirement(filepath.split('/')[0])})
         except Exception as e:
