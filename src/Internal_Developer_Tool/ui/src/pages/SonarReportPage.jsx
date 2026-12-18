@@ -989,8 +989,18 @@ export default function SonarReportPage() {
             </div>
           )}
 
+          {(viewData.conditions || []).some(c => !c.ok) && (
+            <div style={{ margin: '10px 0', padding: '10px 14px', border: '1px solid #ef9a9a', background: 'rgba(244,67,54,0.07)', borderRadius: 6, fontSize: 13 }}>
+              <div style={{ fontWeight: 700, color: '#c62828', marginBottom: 4 }}>Quality gate failed because:</div>
+              {viewData.conditions.filter(c => !c.ok).map(c => (
+                <div key={c.metric} style={{ fontFamily: 'monospace', fontSize: 12 }}>
+                  ❌ {c.metric}: <b>{c.actual}</b> - must be {c.comparator === 'LT' ? '≥' : c.comparator === 'GT' ? '≤' : c.comparator} {c.threshold}
+                </div>))}
+              <div style={{ color: 'var(--text-muted)', fontSize: 12, marginTop: 4 }}>These are quality gate conditions (for example coverage), not individual issues - they are not listed in the issue table.</div>
+            </div>
+          )}
           {viewData.issues.length === 0 && (
-            <div style={{ padding: '16px', color: 'var(--text-muted)', fontSize: 13 }}>No issues found in this report.</div>
+            <div style={{ padding: '16px', color: 'var(--text-muted)', fontSize: 13 }}>No open issues in this report{(viewData.conditions || []).some(c => !c.ok) ? ' - the quality gate failure comes from the conditions above.' : '.'}</div>
           )}
         </div>
         )
