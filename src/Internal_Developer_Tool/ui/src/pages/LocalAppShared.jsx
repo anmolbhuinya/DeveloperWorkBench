@@ -1228,6 +1228,8 @@ export function ModulePanel({ appName, displayName, srcdir }) {
           if (d.status !== 'running') {
             setOpStatus(d.status)
             if (d.status === 'success') loadModules()
+            const chain = chainRef.current; chainRef.current = false
+            if (chain && d.status === 'success' && d.op !== 'deploy') startOp('deploy', true)       // Build & Deploy: the build finished, now deploy it
           }
         })
         .catch(() => {})
@@ -1251,8 +1253,10 @@ export function ModulePanel({ appName, displayName, srcdir }) {
     }).catch(() => {})
   }, [appName])
 
-  function startOp(op) {
-    if (!selected || opStatus === 'running') return
+  const chainRef = useRef(false)
+  function startOp(op, force = false, chain = false) {
+    if (!selected || (opStatus === 'running' && !force)) return
+    chainRef.current = chain
     setOpKind(op); setOpStatus('running'); setOutput(''); setOpErr(null)
     const url  = op === 'build'
       ? `/api/local-app/${appName}/module-build`
@@ -1455,6 +1459,10 @@ export function ModulePanel({ appName, displayName, srcdir }) {
               {busy && opKind === 'deploy' ? <><span className="spinner" style={{ width: 10, height: 10, borderWidth: 1.5 }} /> Deploying…</> : 'Deploy'}
             </button>
           </div>
+          <button className="btn btn-primary btn-sm" onClick={() => startOp('build', false, true)} disabled={busy} style={{ width: '100%', marginTop: 8 }}
+            title="Build the module, then deploy it when the build succeeds">
+            {busy && chainRef.current ? <><span className="spinner" style={{ width: 10, height: 10, borderWidth: 1.5 }} /> Building, then deploying…</> : 'Build & Deploy'}
+          </button>
         </div>
         )
       })()}
