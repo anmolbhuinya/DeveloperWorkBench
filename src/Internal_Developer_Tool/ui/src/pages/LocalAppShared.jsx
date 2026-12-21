@@ -1167,10 +1167,13 @@ export function ModulePanel({ appName, displayName, srcdir }) {
   const [modFilter,   setModFilter]  = useState('')
   const termRef        = useRef(null)
   const loadModulesRef = useRef(null)
+  // refresh rate (seconds) used while a module build / entire build is running - configurable from the Modules header
+  const [refreshSec, setRefreshSec] = useState(() => { const v = parseFloat(localStorage.getItem('dwb.modules.refreshSec')); return v > 0 ? v : 2 })
+  function changeRefresh(v) { const n = Math.max(0.5, Math.min(60, parseFloat(v) || 2)); setRefreshSec(n); localStorage.setItem('dwb.modules.refreshSec', String(n)) }
 
   function loadModules() {
     setLoading(true); setLoadErr(null)
-    fetch(`/api/local-app/${appName}/modules`)
+    fetch(`/api/local-app/${appName}/modules?_=${Date.now()}`, { cache: 'no-store' })
       .then(r => r.json())
       .then(d => { if (d.ok) setModules(d); else setLoadErr(d.error || 'Failed') })
       .catch(() => setLoadErr('Could not reach server'))
@@ -1194,16 +1197,18 @@ export function ModulePanel({ appName, displayName, srcdir }) {
       fetch(`/api/local-app/${appName}/build-status`)
         .then(r => r.json())
         .then(d => {
+          const changed = prev.status !== null && prev.status !== d.status
           const wasRunning = prev.status === 'running'
           prev.status = d.status
-          if (d.status === 'running' || wasRunning) {
+          if (d.status === 'running' || wasRunning || changed) {
             loadModulesRef.current()
+            if (d.status !== 'running') setTimeout(() => loadModulesRef.current(), 1500)
           }
         })
         .catch(() => {})
-    }, 10000)
+    }, Math.round(refreshSec * 1000))
     return () => clearInterval(id)
-  }, [appName])
+  }, [appName, refreshSec])
 
   useEffect(() => {
     if (!selected) { setDeps([]); setDepsErr(null); return }
@@ -1227,15 +1232,15 @@ export function ModulePanel({ appName, displayName, srcdir }) {
           setOutput(d.output || '')
           if (d.status !== 'running') {
             setOpStatus(d.status)
-            if (d.status === 'success') loadModules()
+            loadModules(); setTimeout(() => loadModulesRef.current && loadModulesRef.current(), 1500)
             const chain = chainRef.current; chainRef.current = false
             if (chain && d.status === 'success' && d.op !== 'deploy') startOp('deploy', true)       // Build & Deploy: the build finished, now deploy it
           }
         })
         .catch(() => {})
-    }, 800)
+    }, Math.round(refreshSec * 1000))
     return () => clearInterval(id)
-  }, [opStatus, appName])
+  }, [opStatus, appName, refreshSec])
 
   useEffect(() => {
     if (termRef.current) termRef.current.scrollTop = termRef.current.scrollHeight
@@ -1325,7 +1330,12 @@ export function ModulePanel({ appName, displayName, srcdir }) {
           <div style={{ fontWeight: 600, fontSize: 14 }}>
             {displayName || appName} Modules{allMods.length > 0 ? ` (${allMods.length})` : ''}
           </div>
-          <button className="btn btn-sm" onClick={loadModules} disabled={loading} title="Refresh">↻</button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <label style={{ fontSize: 11, color: 'var(--text-muted)' }} title="How often build progress and the Ready / Needs Build lists refresh while a build runs">Refresh every
+              <input type="number" min="0.5" max="60" step="0.5" value={refreshSec} onChange={e => changeRefresh(e.target.value)}
+                style={{ width: 52, margin: '0 4px', fontSize: 11, padding: '2px 4px', borderRadius: 4, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text)' }} />s</label>
+            <button className="btn btn-sm" onClick={loadModules} disabled={loading} title="Refresh">↻</button>
+          </div>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', gap: 16, fontSize: 12, color: 'var(--text-muted)', flex: 1 }}>
@@ -1371,7 +1381,7 @@ export function ModulePanel({ appName, displayName, srcdir }) {
             )}
             {m.status === 'ready' && (
               <span style={{ fontSize: 10, color: 'var(--text-muted)', fontFamily: 'monospace' }}>
-                {m.jar?.replace(m.name + '-', '').replace(/\.(jar|war)$/, '')}
+                {m.jar}
               </span>
             )}
           </div>
