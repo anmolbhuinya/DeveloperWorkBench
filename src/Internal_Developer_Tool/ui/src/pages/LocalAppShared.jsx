@@ -1095,7 +1095,7 @@ export function BuildCard({ appName, displayName, branch, onDeployed, buildFlags
   )
 }
 
-function ModuleDeployTargets({ targets, targetArtifactName, onSave, saving }) {
+function ModuleDeployTargets({ targets, targetArtifactName, onSave, saving, defaultDir = '', defaultName = '' }) {
   const normalize = (ts) => ts?.length > 0 ? ts.map(t => ({ ...t })) : [{ deploy_dir: '', deployment_artifact_name: '' }]
   const [editTargets,   setEditTargets]   = useState(() => normalize(targets))
   const [editTartifact, setEditTartifact] = useState(targetArtifactName || '')
@@ -1136,7 +1136,7 @@ function ModuleDeployTargets({ targets, targetArtifactName, onSave, saving }) {
           <input style={inp} value={editTartifact} onChange={e => setEditTartifact(e.target.value)} placeholder="module-1.0-SNAPSHOT.jar" />
         </div>
         {dirty && (
-          <button className="btn btn-sm" onClick={() => onSave(editTargets, editTartifact)} disabled={saving}
+          <button className="btn btn-sm" onClick={() => onSave(editTargets.map(t => ({ ...t, deploy_dir: t.deploy_dir === defaultDir ? '' : t.deploy_dir, deployment_artifact_name: t.deployment_artifact_name === defaultName ? '' : t.deployment_artifact_name })), editTartifact)} disabled={saving}
             style={{ fontSize: 11, padding: '3px 10px', whiteSpace: 'nowrap' }}>
             {saving ? <span className="spinner" style={{ width: 9, height: 9, borderWidth: 1.5 }} /> : 'Save'}
           </button>
@@ -1306,6 +1306,15 @@ export function ModulePanel({ appName, displayName, srcdir }) {
       ].sort((a, b) => a.name.localeCompare(b.name))
     : []
 
+  // heal overrides that an earlier version of this panel saved with the versioned file name as the deployment name
+  useEffect(() => {
+    const mod = allMods.find(m => m.name === selected), o = moduleOverrides[selected]
+    if (!mod || !o?.targets?.length || !mod.jar) return
+    const bad = n => n && /-\d/.test(n) && (n === mod.jar || n === o.target_artifact_name)
+    if (!o.targets.some(t => bad(t.deployment_artifact_name))) return
+    saveModuleOverride(selected, { targets: o.targets.map(t => bad(t.deployment_artifact_name) ? { ...t, deployment_artifact_name: '' } : t) })
+  }, [selected, deployCfg])
+
   const busy = opStatus === 'running'
 
   return (
@@ -1380,6 +1389,14 @@ export function ModulePanel({ appName, displayName, srcdir }) {
             ? [{ deploy_dir: ov.deploy_dir || '', deployment_artifact_name: ov.deployment_artifact_name || ov.jar_name || '' }]
             : []
         const firstTarget = allTargets[0] || {}
+        // what deployment really uses when nothing is overridden: the app's deploy dir + the built artifact - shown in the fields instead of empty boxes
+        // file taken from target/ = Target Artifact Name (else the built jar); it is deployed as that name without the version
+        // (core-payment-27.1-SNAPSHOT.jar -> core-payment.jar) unless a Deployment Artifact Name is configured - same rule as jar_resolver.js
+        const shownTarget = ov.target_artifact_name || selectedMod?.jar || ''
+        const stripVer = f => f ? f.replace(/(\.[A-Za-z]+)$/, '').replace(/-\d.*$/, '') + (f.match(/\.[A-Za-z]+$/)?.[0] || '.jar') : (selected + '.jar')
+        const shownTargets = (allTargets.length ? allTargets : [{}]).map(t => ({ ...t,
+          deploy_dir: t.deploy_dir || deployCfg?.deploy_dir || '',
+          deployment_artifact_name: t.deployment_artifact_name || stripVer(shownTarget) }))
         const resolvedDir = firstTarget.deploy_dir || deployCfg?.deploy_dir
         const resolvedJar = firstTarget.deployment_artifact_name || ov.jar_name || selectedMod?.jar || (selected + '.jar')
         return (
@@ -1412,11 +1429,11 @@ export function ModulePanel({ appName, displayName, srcdir }) {
               With Dependents <code style={{ fontSize: 10 }}>-dist</code>
             </label>
           </div>
-          {allTargets.length > 0 ? (
+          {(allTargets.length > 0 || deployCfg?.deploy_dir) ? (
             <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 8, lineHeight: 1.6 }}>
               {deployCfg?.container && <div>Container: <code style={{ fontSize: 10 }}>{deployCfg.container}</code></div>}
-              {allTargets.map((t, i) => (
-                <div key={i}>Deploy{allTargets.length > 1 ? ` #${i + 1}` : ''} → <code style={{ fontSize: 10 }}>{t.deploy_dir || resolvedDir}/{t.deployment_artifact_name || resolvedJar}</code></div>
+              {shownTargets.map((t, i) => (
+                <div key={i}>Deploy{shownTargets.length > 1 ? ` #${i + 1}` : ''} → <code style={{ fontSize: 10 }}>{t.deploy_dir}/{t.deployment_artifact_name}</code></div>
               ))}
             </div>
           ) : !ov.suppress_warning ? (
@@ -1441,8 +1458,10 @@ export function ModulePanel({ appName, displayName, srcdir }) {
               </label>
             </div>
             <ModuleDeployTargets
-              targets={allTargets}
-              targetArtifactName={ov.target_artifact_name || ''}
+              defaultDir={deployCfg?.deploy_dir || ''}
+              defaultName={stripVer(shownTarget)}
+              targets={shownTargets}
+              targetArtifactName={shownTarget}
               onSave={(targets, target_artifact_name) => saveModuleOverride(selected, { targets, target_artifact_name })}
               saving={cfgSaving}
             />
