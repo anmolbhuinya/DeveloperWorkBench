@@ -677,7 +677,8 @@ def _list_payor_modules(srcdir, overrides=None):
             # Check for the exact configured artifact in target/
             if target.exists() and (target / specific).is_file():
                 artifact = specific
-        elif target.exists():
+        if not artifact and target.exists():
+            # no (or stale) configured name: fall back to the built jar/war found in target/
             try:
                 # Check .war first (takes priority — WAR means it's a web app, always deployable)
                 for f in target.iterdir():
