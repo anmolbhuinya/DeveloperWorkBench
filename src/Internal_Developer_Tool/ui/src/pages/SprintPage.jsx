@@ -521,12 +521,12 @@ function PrReviewsPanel({ file, sprintJiras = [], autoSync = false, onAutoSynced
 function DailyStatusPanel({ file, jiraUrlFn }) {
   const API = '/api/project-management/sprint/daily-status'
   const [data, setData] = useState(null), [err, setErr] = useState(''), [q, setQ] = useState(''), [edit, setEdit] = useState(null), [draft, setDraft] = useState('')
-  const [fj, setFj] = useState(''), [fs, setFs] = useState(''), [fn, setFn] = useState(''), [fr, setFr] = useState('Dev'), [busy, setBusy] = useState(false), [delRow, setDelRow] = useState(null), [full, setFull] = useState(false), [saveErr, setSaveErr] = useState('')
+  const [fj, setFj] = useState(''), [fs, setFs] = useState(''), [fn, setFn] = useState(''), [fr, setFr] = useState('Dev'), [busy, setBusy] = useState(false), [delRow, setDelRow] = useState(null), [full, setFull] = useState(false), [saveErr, setSaveErr] = useState(''), [saveOk, setSaveOk] = useState('')
   const today = new Date().toISOString().slice(0, 10)
   const post = (path, body) => fetch(`${API}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file, ...body }) }).then(x => x.json()).catch(() => ({ ok: false, error: 'Request failed' }))
-  const load = () => fetch(`${API}?file=${encodeURIComponent(file)}`).then(r => r.json()).then(d => d.ok ? setData(d) : setErr(d.error)).catch(() => setErr('Request failed'))
+  const load = () => fetch(`${API}?file=${encodeURIComponent(file)}`).then(r => r.json()).then(d => { if (d.ok) setData(d); else setErr(d.error); return d }).catch(() => { setErr('Request failed'); return null })
   useEffect(() => { setData(null); setErr(''); load() }, [file])
-  const open = (r, day) => { setFull(true); setEdit({ r, day }); setDraft(r.cells[day] || ''); setFj(r.jira); setFs(r.story); setSaveErr('') }
+  const open = (r, day) => { setFull(true); setEdit({ r, day }); setDraft(r.cells[day] || ''); setFj(r.jira); setFs(r.story); setSaveErr(''); setSaveOk('') }
   const openToday = r => open(r, data.days.includes(today) ? today : data.days[data.days.length - 1])
   const fillStory = async () => {                              // JIRA id typed -> story from the ticket
     const id = fj.trim().toUpperCase()
@@ -535,9 +535,23 @@ function DailyStatusPanel({ file, jiraUrlFn }) {
     if (d && d.ok) setFs(d.summary); else if (d) setSaveErr(d.error)
   }
   const openAdd = () => { setFull(false); setEdit({ add: true }); setFn(''); setFr('Dev'); setFj(''); setFs(''); setSaveErr('') }
-  const done = async d => { setBusy(false); if (d.ok) { setEdit(null); await load() } else setSaveErr(d.error || 'Not saved') }
+  // a successful save keeps the popup open (it closes only with ✕ / Cancel / clicking outside) and confirms with a message
+  const done = async d => {
+    setBusy(false)
+    if (!d.ok) { setSaveErr(d.error || 'Not saved'); return }
+    const fresh = await load()
+    const at = new Date().toLocaleTimeString()
+    if (edit.add) {
+      const nr = fresh?.rows?.find(x => x.person === `${fn.trim()} (${fr})` && x.jira === fj.trim().toUpperCase()) || fresh?.rows?.find(x => x.person === `${fn.trim()} (${fr})`)
+      if (nr) { open(nr, fresh.days.includes(today) ? today : fresh.days[fresh.days.length - 1]); setSaveOk(`Row added at ${at}`) } else setEdit(null)
+      return
+    }
+    const nr = fresh?.rows?.find(x => x.row === edit.r.row)
+    if (nr) { setEdit({ r: nr, day: edit.day }); setFj(nr.jira); setFs(nr.story); setDraft(nr.cells[edit.day] || '') }
+    setSaveOk(`Status saved at ${at}`)
+  }
   const save = async () => {
-    setBusy(true); setSaveErr('')
+    setBusy(true); setSaveErr(''); setSaveOk('')
     if (edit.add) return done(await post('/row/add', { name: fn, role: fr, jira: fj, story: fs }))
     const { r, day } = edit
     if (fj.trim() !== r.jira || fs.trim() !== r.story) { const u = await post('/row/update', { row: r.row, jira: fj, story: fs }); if (!u.ok) return done(u) }
@@ -633,6 +647,7 @@ function DailyStatusPanel({ file, jiraUrlFn }) {
                 {!canEdit && <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>Only today's status can be updated (the JIRA ticket and story can always be edited).</div>}
               </>}
               {saveErr && <div style={{ color: '#c62828', fontSize: 12, marginTop: 4 }}>{saveErr}</div>}
+              {saveOk && !saveErr && <div style={{ color: '#2e7d32', fontSize: 12, marginTop: 4, fontWeight: 600 }}>✓ {saveOk}</div>}
               <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
                 <span style={{ flex: 1 }} />
                 <button className="btn btn-sm" onClick={() => setEdit(null)} disabled={busy}>Cancel</button>
