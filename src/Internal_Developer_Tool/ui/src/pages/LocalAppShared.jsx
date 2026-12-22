@@ -5434,10 +5434,69 @@ function GitPushDialog({ appName, onClose, onDone }) {
           {res?.log && <pre style={{ margin: '6px 0 0', maxHeight: 140, overflow: 'auto', fontSize: 11, background: 'var(--surface2)', padding: 6, borderRadius: 4 }}>{res.log}</pre>}
           {st.pr_error && <div style={{ fontSize: 12, color: '#c62828', marginTop: 6 }}>{st.pr_error}</div>}
           {!st.remote_exists && st.remote_checked && <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 8 }}>The branch is not on the remote yet - push (above) creates it, then a pull request can be raised here.</div>}
-          <PrBox appName={appName} st={st} onChanged={() => load(true)} />
         </>}
         {rev && <ConfirmDialog title="Revert changes" message={<>Discard the changes in <b>{rev.label}</b>? Modified files go back to the last commit and new files are deleted. This cannot be undone.</>}
           confirmLabel="Revert" onConfirm={() => doRevert(rev.paths)} onCancel={() => setRev(null)} />}
+      </div>
+    </div>
+  )
+}
+
+// Pull Requests tab: edit the title / description of a pull request, or let the AI agent draft it
+function PrDescDialog({ appName, pr, onClose }) {
+  const [title, setTitle] = useState(pr.title || ''), [body, setBody] = useState('')
+  const [loading, setLoading] = useState(true), [busy, setBusy] = useState(false), [ai, setAi] = useState(null), [msg, setMsg] = useState(null)
+  const pollRef = useRef(null)
+  useEffect(() => {
+    fetch(`/api/local-app/${appName}/git-push/pr-get?number=${pr.number}`).then(r => r.json())
+      .then(d => { if (d.ok) { setTitle(d.title); setBody(d.body) } else setMsg({ ok: false, t: d.error }) })
+      .catch(() => setMsg({ ok: false, t: 'Could not reach server' })).finally(() => setLoading(false))
+    return () => clearInterval(pollRef.current)
+  }, [appName, pr.number])
+  const save = async () => {
+    setBusy(true); setMsg(null)
+    const d = await gpPost(appName, 'pr-update', { number: pr.number, title, body })
+    setBusy(false); setMsg(d.ok ? { ok: true, t: 'Saved to GitHub' } : { ok: false, t: d.error })
+  }
+  const draft = async () => {
+    setMsg(null); setAi({ state: 'running' })
+    const d = await gpPost(appName, 'pr-ai', { number: pr.number })
+    if (!d.ok) { setAi(null); setMsg({ ok: false, t: d.error }); return }
+    pollRef.current = setInterval(async () => {
+      try {
+        const r = await (await fetch(`/api/local-app/${appName}/git-push/pr-ai-result/${d.job_id}`)).json()
+        if (!r.ok || r.status === 'running') return
+        clearInterval(pollRef.current)
+        if (r.status === 'done' && r.body) { if (r.title) setTitle(r.title); setBody(r.body); setAi(null); setMsg({ ok: true, t: 'AI draft inserted - review it, then Save' }) }
+        else { setAi(null); setMsg({ ok: false, t: 'The AI agent did not return a description' }) }
+      } catch { /* keep polling */ }
+    }, 3000)
+  }
+  const stopAi = () => { clearInterval(pollRef.current); setAi(null) }
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 900, width: '92vw' }}>
+        <div className="modal-header">
+          <span className="modal-title">PR Description — <a href={pr.html_url} target="_blank" rel="noreferrer">#{pr.number}</a></span>
+          <button className="modal-close" onClick={onClose}>✕</button>
+        </div>
+        <div className="modal-body">
+          {loading ? <span className="spinner" style={{ width: 14, height: 14 }} /> : <>
+            <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 3 }}>Title</div>
+            <input value={title} onChange={e => setTitle(e.target.value)} style={{ ...gpInp, width: '100%', marginBottom: 8 }} />
+            <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 3 }}>Description</div>
+            <textarea value={body} onChange={e => setBody(e.target.value)} rows={22} style={{ ...gpInp, width: '100%', fontFamily: 'monospace' }} placeholder="Description (markdown)" />
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 8, flexWrap: 'wrap' }}>
+              <button className="btn btn-sm btn-primary" disabled={busy || !title.trim() || !!ai} onClick={save}>{busy ? 'Saving…' : 'Save'}</button>
+              {ai ? <><span style={{ fontSize: 12 }}><span className="spinner" style={{ width: 10, height: 10, borderWidth: 1.5 }} /> AI is drafting the description from the PR diff…</span>
+                <button className="btn btn-sm" onClick={stopAi}>Cancel</button></>
+                : <button className="btn btn-sm" onClick={draft} title="Draft the title and description from the PR changes in the standard format (replaces the text above)">✨ Update with AI</button>}
+              <span style={{ flex: 1 }} />
+              {msg && <span style={{ fontSize: 12, color: msg.ok ? '#2e7d32' : '#c62828' }}>{msg.t}</span>}
+              <button className="btn btn-sm" onClick={onClose}>Close</button>
+            </div>
+          </>}
+        </div>
       </div>
     </div>
   )
@@ -6100,6 +6159,7 @@ export function ScmTab({ appName, branch: initialBranch }) {
   const [input,    setInput]    = useState('')
   const [state,    setState]    = useState('all')
   const [prs,      setPrs]      = useState([])
+  const [descPr,   setDescPr]   = useState(null)
   const [repo,     setRepo]     = useState('')
   const [loading,  setLoading]  = useState(false)
   const [err,      setErr]      = useState(null)
@@ -6178,6 +6238,7 @@ export function ScmTab({ appName, branch: initialBranch }) {
           </div>
         )}
 
+        {descPr && <PrDescDialog appName={appName} pr={descPr} onClose={() => { setDescPr(null); loadPrsFor(branch, state) }} />}
         {searched && !loading && !err && branch && !prs.some(p => p.state === 'open') && (
           <BranchPrHelper appName={appName} branch={branch} onChanged={() => loadPrsFor(branch, state)} />
         )}
@@ -6190,6 +6251,7 @@ export function ScmTab({ appName, branch: initialBranch }) {
                   <th style={{ padding: '6px 8px', textAlign: 'left', whiteSpace: 'nowrap' }}>#</th>
                   <th style={{ padding: '6px 8px 6px 8px', textAlign: 'left' }}>Title</th>
                   <th style={{ padding: '6px 2px 6px 0', textAlign: 'left', whiteSpace: 'nowrap' }}>State</th>
+                  <th style={{ padding: '6px 8px', textAlign: 'left', whiteSpace: 'nowrap' }}>PR Description</th>
                   <th style={{ padding: '6px 8px', textAlign: 'left', whiteSpace: 'nowrap' }}>PR Review</th>
                   <th style={{ padding: '6px 8px', textAlign: 'left', whiteSpace: 'nowrap' }}>Author</th>
                   <th style={{ padding: '6px 8px', textAlign: 'left', whiteSpace: 'nowrap' }}>Base Branch</th>
@@ -6216,6 +6278,10 @@ export function ScmTab({ appName, branch: initialBranch }) {
                       )}
                     </td>
                     <td style={{ padding: '7px 2px 7px 0', whiteSpace: 'nowrap' }}><PrStateBadge pr={pr} /></td>
+                    <td style={{ padding: '7px 8px', whiteSpace: 'nowrap' }}>
+                      <button className="btn btn-sm" style={{ fontSize: 11, padding: '2px 10px' }} title="View / edit the title and description"
+                        onClick={e => { e.stopPropagation(); setDescPr(pr) }}>📝 Description</button>
+                    </td>
                     <td style={{ padding: '7px 8px', whiteSpace: 'nowrap' }}>
                       {pr.html_url && (
                         <button className="btn btn-sm btn-primary"
