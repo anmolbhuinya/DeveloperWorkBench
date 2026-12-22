@@ -226,6 +226,69 @@ async function withCloneInfo(app, row) {
   return row
 }
 
+function AutoBadge({ auto }) {
+  const [, tick] = useState(0)
+  useEffect(() => { if (auto?.state !== 'countdown') return; const id = setInterval(() => tick(n => n + 1), 1000); return () => clearInterval(id) }, [auto?.state])
+  if (!auto || !auto.current) return null
+  const left = Math.max(0, Math.round((auto.retrigger_at || 0) - Date.now() / 1000))
+  const sty = { fontSize: 11, marginLeft: 6, padding: '1px 6px', borderRadius: 8, border: '1px solid var(--border)', cursor: 'default', whiteSpace: 'nowrap' }
+  if (auto.state === 'countdown') {
+    return <span title="Auto-retrigger: click to cancel the next run onwards" onClick={e => {
+      e.stopPropagation()
+      if (window.confirm('Cancel the next GP run (and all auto-retriggers after it)?')) fetch(`/api/tools/gp-run/auto-retrigger/${auto.id}/stop`, { method: 'POST' })
+    }} style={{ ...sty, cursor: 'pointer', color: '#ff9800', borderColor: '#ff9800' }}>⏱ next run in {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')} ✕</span>
+  }
+  if (auto.state === 'cancelled') return <span title={auto.log} style={{ ...sty, color: '#e53935' }}>next run cancelled</span>
+  return null   // other stages are shown in the Fix and Auto-retrigger GP panel
+}
+
+function AutoGpPanel({ app }) {
+  const [items, setItems] = useState([])
+  const load = () => fetch(`/api/tools/gp-run/auto-retrigger?app=${encodeURIComponent(app)}`).then(r => r.json())
+    .then(d => { if (d.ok) setItems(d.items || []) }).catch(() => {})
+  useEffect(() => { load(); const id = setInterval(load, 10000); return () => clearInterval(id) }, [app])
+  if (!items.length) return null
+  const active = s => !['stopped', 'done', 'error', 'cancelled'].includes(s)
+  const post = (i, what) => fetch(`/api/tools/gp-run/auto-retrigger/${i.id}/${what}`, { method: 'POST' }).then(load)
+  const badge = (txt, color, title) => <span title={title} style={{ fontSize: 11, padding: '2px 8px', borderRadius: 10, border: `1px solid ${color || 'var(--border)'}`, color: color || 'var(--text)', whiteSpace: 'nowrap' }}>{txt}</span>
+  const stColor = s => active(s) ? '#ff9800' : s === 'done' ? '#4caf50' : s === 'error' ? '#e53935' : 'var(--text-muted)'
+  return (
+    <div className="card" style={{ marginBottom: 10, fontSize: 12 }}>
+      <div style={{ fontWeight: 600, marginBottom: 6 }}>Fix and Auto-retrigger GP on Sonar Failure</div>
+      {items.slice(0, 4).map(i => {
+        const left = Math.max(0, (i.max_retriggers || 0) - (i.retriggers || 0))
+        const hist = i.history || []
+        const runs = i.pid && !hist.some(h => String(h.pid) === String(i.pid)) ? [...hist, { pid: i.pid, status: 'running' }] : hist
+        return (
+          <div key={i.id} style={{ borderTop: '1px solid var(--border)', padding: '8px 0' }}>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              {badge(i.params?.feature_branch || '—', null, 'Feature branch')}
+              {badge(i.state, stColor(i.state), 'State')}
+              {badge(i.pid ? `Current GP: #${i.pid}` : 'Current GP: waiting', null)}
+              {badge(`${left} of ${i.max_retriggers} Runs remaining`, null)}
+              <span style={{ flex: 1 }} />
+              {active(i.state)
+                ? <button className="btn btn-sm" onClick={() => window.confirm('Abort the auto-retrigger?') && post(i, 'stop')}>Abort</button>
+                : <button className="btn btn-sm" onClick={() => post(i, 'dismiss')}>Close</button>}
+            </div>
+            {runs.length > 0 && (
+              <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                {runs.map(h => (
+                  <div key={h.pid} style={{ color: 'var(--text-muted)' }}>
+                    Run <b>#{h.pid}</b> — {h.status || 'running'}{String(h.pid) === String(i.pid) ? ' (current)' : ''}
+                    {h.fixed && <span style={{ color: '#4caf50' }}> · Sonar issue fixed ({h.fix}) and pushed</span>}
+                  </div>
+                ))}
+              </div>
+            )}
+            <pre style={{ margin: '6px 0 0', padding: '6px 8px', background: 'var(--surface2)', borderRadius: 6, fontSize: 11, maxHeight: 120, overflow: 'auto', whiteSpace: 'pre-wrap' }}>{(i.log || []).join('\n')}</pre>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
 function CreateModal({ onClose, initial, releaseBranch, featureBranch, app }) {
   const isYes = v => String(v || '').toLowerCase() === 'yes'
   const _isMaster = b => b === 'master' || b === 'main'
@@ -238,6 +301,8 @@ function CreateModal({ onClose, initial, releaseBranch, featureBranch, app }) {
     auto_merge:           initial ? isYes(initial.auto_merge)           : false,
     run_sonar:            initial ? isYes(initial.run_sonar ?? initial.sonar) : true,
     run_integration_test: initial ? isYes(initial.run_integration_test) : false,
+    auto_retrigger:       false,
+    max_retriggers:       3,
   })
   const [destEdited,    setDestEdited]    = useState(false)
   const [featureEdited, setFeatureEdited] = useState(false)
@@ -317,6 +382,8 @@ function CreateModal({ onClose, initial, releaseBranch, featureBranch, app }) {
         auto_merge:            form.auto_merge ? 'yes' : 'no',
         run_sonar:             form.run_sonar  ? 'yes' : 'no',
         run_integration_test:  form.run_integration_test ? 'yes' : 'no',
+        auto_retrigger:        !!form.auto_retrigger && form.run_sonar,
+        max_retriggers:        Math.max(1, parseInt(form.max_retriggers) || 1),
         integ_category:        form.run_integration_test && catOptions.length > 0 ? catKey : '',
         integ_custom:          form.run_integration_test ? (integSettings.custom_groups || '') : '',
         // only sent when something was deselected; otherwise the category's full list applies
@@ -391,6 +458,18 @@ function CreateModal({ onClose, initial, releaseBranch, featureBranch, app }) {
                 }}
               >⚙</button>
             </div>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, flexWrap: 'wrap', fontSize: 14 }}
+               title="If the Jenkins job fails on the Sonar quality gate: fix the Sonar issues / coverage, push, and trigger GP again">
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+              <input type="checkbox" checked={!!form.auto_retrigger} disabled={!form.run_sonar}
+                onChange={e => setForm(p => ({ ...p, auto_retrigger: e.target.checked }))} style={{ width: 16, height: 16, cursor: 'pointer' }} />
+              Fix and Auto-retrigger GP on Sonar Failure
+            </label>
+            {form.auto_retrigger && form.run_sonar && <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>max retriggers
+              <input type="number" min="1" max="10" value={form.max_retriggers} onChange={e => setForm(p => ({ ...p, max_retriggers: e.target.value }))}
+                style={{ width: 52, margin: '0 4px', fontSize: 12, padding: '2px 4px' }} /></span>}
           </div>
 
           {showIntegSettings && (
@@ -1286,7 +1365,7 @@ export default function GpRunPage() {
                   const destHref   = githubRepo && row.dest_branch    ? `${githubRepo}/tree/${row.dest_branch}`    : ''
                   return (
                     <React.Fragment key={pid}>
-                      <tr style={{ cursor: 'pointer' }} onClick={() => toggleExpand(pid)}>
+                      <tr style={{ cursor: 'pointer', ...(row.auto ? { background: 'rgba(255,152,0,0.12)', boxShadow: 'inset 3px 0 0 #ff9800' } : {}) }} onClick={() => toggleExpand(pid)}>
                         <td style={{ color: 'var(--text-muted)', fontSize: 11, textAlign: 'center', userSelect: 'none' }}>
                           {isSpin ? <span className="spinner" style={{ width: 12, height: 12 }} /> : isOpen ? '▾' : '▸'}
                         </td>
@@ -1319,7 +1398,7 @@ export default function GpRunPage() {
                               </a>
                             : <span className="mono" style={{ fontSize: 12 }} title={row.dest_branch}>{row.dest_branch ? row.dest_branch.slice(0, 20) : '—'}</span>}
                         </td>
-                        <td><StatusBadge value={effStatus} /></td>
+                        <td><StatusBadge value={effStatus} /><AutoBadge auto={row.auto} /></td>
                         <td>
                           {isElig && effEta !== null && effEta !== undefined
                             ? <span style={{ fontSize: 12, color: effEta < 0 ? 'var(--warning, orange)' : 'var(--text-muted)' }}>
@@ -1404,6 +1483,7 @@ export default function GpRunPage() {
         </>
       )}
 
+      <AutoGpPanel app={activeApp} />
       {activeRunId && (
         <GpTerminal
           runId={activeRunId}
@@ -1737,7 +1817,7 @@ export function GpRunTab({ app, branch, releaseBranch: _releaseBranchProp, featu
                   const destHref   = githubRepo && row.dest_branch    ? `${githubRepo}/tree/${row.dest_branch}` : ''
                   return (
                     <React.Fragment key={pid}>
-                      <tr style={{ cursor: 'pointer' }} onClick={() => toggleExpand(pid)}>
+                      <tr style={{ cursor: 'pointer', ...(row.auto ? { background: 'rgba(255,152,0,0.12)', boxShadow: 'inset 3px 0 0 #ff9800' } : {}) }} onClick={() => toggleExpand(pid)}>
                         <td style={{ color: 'var(--text-muted)', fontSize: 11, textAlign: 'center', userSelect: 'none' }}>
                           {isSpin ? <span className="spinner" style={{ width: 12, height: 12 }} /> : isOpen ? '▾' : '▸'}
                         </td>
@@ -1757,7 +1837,7 @@ export function GpRunTab({ app, branch, releaseBranch: _releaseBranchProp, featu
                             ? <a href={destHref} target="_blank" rel="noreferrer" className="mono" style={{ fontSize: 12 }} title={row.dest_branch}>{row.dest_branch.slice(0, 20)}{row.dest_branch.length > 20 ? '…' : ''}</a>
                             : <span className="mono" style={{ fontSize: 12 }} title={row.dest_branch}>{row.dest_branch ? row.dest_branch.slice(0, 20) : '—'}</span>}
                         </td>
-                        <td><StatusBadge value={effStatus} /></td>
+                        <td><StatusBadge value={effStatus} /><AutoBadge auto={row.auto} /></td>
                         <td>
                           {isElig && effEta !== null && effEta !== undefined
                             ? <span style={{ fontSize: 12, color: effEta < 0 ? 'var(--warning, orange)' : 'var(--text-muted)' }}>{fmtEta(effEta)}</span>
@@ -1836,6 +1916,7 @@ export function GpRunTab({ app, branch, releaseBranch: _releaseBranchProp, featu
         </>
       )}
 
+      <AutoGpPanel app={app} />
       {activeRunId && (
         <GpTerminal runId={activeRunId} onClose={() => openRun(null)}
           onDone={(finalStatus) => { if (finalStatus === 'done') load() }} />

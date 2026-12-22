@@ -13381,6 +13381,18 @@ def create_flask_app():
                 _sc = sonar_cache.get(pid)
                 row["sonar_url"] = _sc.get("url", "") if isinstance(_sc, dict) else (_sc or "")
                 row["sonar_qg"]  = _sc.get("qg",  "") if isinstance(_sc, dict) else ""
+            try:       # auto-retrigger state (countdown / cancelled) for the project row that triggered it
+                _ag = {}
+                for _e in _auto_gp_all().values():
+                    if _e.get("app") == app_name and not _e.get("dismissed"):
+                        _cur = str(_e.get("pid") or "")
+                        for _p in {r["pid"] for r in _auto_gp_runs(_e)}:
+                            _ag[_p] = {"id": _e["id"], "state": _e.get("state"), "retrigger_at": _e.get("retrigger_at"), "current": _p == _cur,
+                                       "retriggers": _e.get("retriggers", 0), "max": _e.get("max_retriggers"), "log": (_e.get("log") or [""])[-1]}
+                for row in rows:
+                    if str(row.get("project_id")) in _ag: row["auto"] = _ag[str(row["project_id"])]
+            except Exception:
+                pass
             # Read jira_base_url from secrets for ticket links
             jira_base = ""
             secrets_path = WORKFLOWS_ROOT / "secrets.xlsx"
@@ -14055,6 +14067,213 @@ def create_flask_app():
         _gp_run_save(meta)
         return meta
 
+    # ── Auto-retrigger: when a GP run fails on the Sonar quality gate, fix the Sonar issues / coverage, push, and trigger GP again ──
+    _AUTO_GP_FILE = GP_ROOT / "auto_gp.json"
+    _auto_gp_lock = _threading.RLock()
+    _auto_gp_threads = {}
+
+    def _auto_gp_all():
+        import json as _j
+        try: return _j.loads(_AUTO_GP_FILE.read_text(encoding="utf-8"))
+        except Exception: return {}
+
+    def _auto_gp_upd(eid, **kw):
+        import json as _j, time as _tm
+        with _auto_gp_lock:
+            d = _auto_gp_all()
+            e = d.get(eid)
+            if e is None: return None
+            msg = kw.pop("log", None)
+            e.update(kw)
+            if msg:
+                e.setdefault("log", []).append(_tm.strftime("%H:%M:%S ") + msg)
+                e["log"] = e["log"][-60:]
+            GP_ROOT.mkdir(parents=True, exist_ok=True)
+            _AUTO_GP_FILE.write_text(_j.dumps(d, indent=1), encoding="utf-8")
+            return e
+
+    def _auto_gp_runs(e):
+        """Every GP run of this auto-retrigger: recorded history, plus runs only mentioned in the log (older entries) and the current one."""
+        import re as _re
+        runs = {}
+        for h in (e.get("history") or []): runs[str(h.get("pid"))] = dict(h)
+        for ln in (e.get("log") or []):
+            m = _re.search(r"GP #(\d+) (\w+)", ln)
+            if m and m.group(1) not in runs: runs[m.group(1)] = {"pid": m.group(1), "status": m.group(2), "fixed": int(e.get("retriggers", 0)) > 0 and m.group(1) != str(e.get("pid"))}
+        cur = str(e.get("pid") or "")
+        if cur and cur not in runs: runs[cur] = {"pid": cur, "status": "running"}
+        return sorted(runs.values(), key=lambda r: int(r["pid"]))
+
+    def _auto_gp_worker(eid):
+        import requests as _rq, time as _tm, re as _re
+        from urllib.parse import urlparse as _up, parse_qs as _pq
+        base = f"http://127.0.0.1:{int(_IDP_CFG.get('server_port', 5556))}"
+        def ent(): return _auto_gp_all().get(eid) or {}
+        def stopped(): return ent().get("state") in ("stopped", "done", "error", "cancelled")
+        def finish(state, msg): _auto_gp_upd(eid, state=state, log=msg)
+        def hist(pid, **kw):
+            with _auto_gp_lock:
+                h = list(ent().get("history") or [])
+                rec = next((x for x in h if str(x.get("pid")) == str(pid)), None)
+                if rec is None: rec = {"pid": str(pid)}; h.append(rec)
+                rec.update(kw); _auto_gp_upd(eid, history=h)
+        def call(m, path, **kw):
+            return _rq.request(m, base + path, timeout=kw.pop("timeout", 600), **kw).json()
+        def wait_job(jid):
+            end = _tm.time() + 3600
+            while _tm.time() < end and not stopped():
+                j = call("GET", f"/api/project-management/sonar-report/ai-job/{jid}", timeout=60)
+                if j.get("status") != "running": return j
+                _tm.sleep(10)
+            return None
+        def repo_ok(e):
+            """The checkout must be on the feature branch with no stale (uncommitted) changes and nothing unpushed."""
+            proj = _read_app_local_path(e["app"])
+            if not proj or not Path(proj).exists(): return False, f"local checkout for {e['app']} not found ({proj or 'no local_path'})"
+            fb = e["params"]["feature_branch"]
+            rc, cur = _git(proj, "rev-parse", "--abbrev-ref", "HEAD")
+            if rc != 0 or cur.strip() != fb: return False, f"checkout {proj} is on '{cur.strip()}', expected '{fb}'"
+            rc, st = _git(proj, "status", "--porcelain")
+            if st.strip(): return False, f"stale uncommitted changes in {proj}: " + ", ".join(l[3:] for l in st.splitlines()[:5])
+            _git(proj, "fetch", "origin", fb, timeout=300)
+            rc1, h = _git(proj, "rev-parse", "HEAD"); rc2, o = _git(proj, "rev-parse", f"origin/{fb}")
+            if rc2 != 0 or h.strip() != o.strip(): return False, f"local '{fb}' differs from origin/{fb} (unpushed or behind)"
+            return True, ""
+        try:
+            while not stopped():
+                e = ent(); P = e["params"]
+                # 1. wait for the project row of the run we triggered, then for the Jenkins job to finish
+                rows = call("GET", f"/api/tools/gp-run/projects?app={e['app']}", timeout=120).get("rows", [])
+                mine = [r for r in rows if r.get("feature_branch", "").strip() == P["feature_branch"] and int(r.get("project_id") or 0) > int(e.get("base_pid") or 0)]
+                if not mine:
+                    if _tm.time() - e.get("cycle_started", _tm.time()) > 1800: return finish("error", "GP project row never appeared")
+                    _tm.sleep(30); continue
+                row = max(mine, key=lambda r: int(r["project_id"])); pid = str(row["project_id"])
+                st = str(row.get("status", "")).lower()
+                if st not in ("passed", "failed", "cancelled", "completed"):
+                    try: st = str(call("GET", f"/api/tools/gp-run/projects/{pid}/status?app={e['app']}", timeout=120).get("status", st)).lower()
+                    except Exception: pass
+                if st not in ("passed", "failed", "cancelled", "completed"):
+                    hist(pid, status="running"); _auto_gp_upd(eid, state="waiting", pid=pid); _tm.sleep(60); continue
+                hist(pid, status=st)
+                if st in ("passed", "completed"): return finish("done", f"GP #{pid} {st} - nothing to fix")
+                if st == "cancelled": return finish("stopped", f"GP #{pid} was cancelled")
+                # 2. failed: is it the Sonar quality gate?
+                if str(P.get("run_sonar", "")).lower() != "yes": return finish("stopped", f"GP #{pid} failed; Sonar was not enabled so it is not a Sonar issue")
+                sj = call("GET", f"/api/tools/gp-run/projects/{pid}/status?app={e['app']}", timeout=120)
+                q = _pq(_up(sj.get("sonar_url", "")).query)
+                comp, pr = (q.get("id") or [""])[0], (q.get("pullRequest") or [""])[0]
+                if not comp or not pr: return finish("stopped", f"GP #{pid} failed; no Sonar analysis found, not treated as a Sonar issue")
+                _auto_gp_upd(eid, state="analysing", pid=pid, log=f"GP #{pid} failed - checking Sonar PR {pr}")
+                g = call("POST", "/api/project-management/sonar-report/generate", json={"component": comp, "pull_request": pr})
+                if not g.get("ok"): return finish("error", "Sonar report failed: " + str(g.get("error")))
+                v = call("GET", "/api/project-management/sonar-report/view/" + g["path"], timeout=120)
+                if not v.get("ok"): return finish("error", "Sonar report unreadable: " + str(v.get("error")))
+                if str(v.get("qg_status", "")).upper() not in ("ERROR", "FAILED", "FAIL"):
+                    return finish("stopped", f"GP #{pid} failed but the Sonar quality gate passed - not a Sonar issue")
+                if int(e.get("retriggers", 0)) >= int(e.get("max_retriggers", 1)):
+                    return finish("stopped", f"Sonar issue persists after {e.get('retriggers', 0)} retrigger(s) - max reached")
+                ok, why = repo_ok(e)
+                if not ok: return finish("stopped", "Not fixing: " + why)
+                # 3. fix issues, then coverage, then commit + push
+                issues = [i for i in (v.get("issues") or []) if str(i.get("Resolved", "")).upper() != "YES"]
+                conds = v.get("conditions") or []
+                cov_bad = next((c for c in conds if not c.get("ok") and "coverage" in str(c.get("metric", "")).lower()), None)
+                last = None
+                if issues:
+                    _auto_gp_upd(eid, state="fixing", log=f"Fixing {len(issues)} Sonar issue(s)")
+                    r = call("POST", "/api/project-management/sonar-report/ai-resolve-all/" + g["path"], json={"app_name": e["app"], "issues": issues})
+                    if not r.get("ok"): return finish("error", "AI fix failed to start: " + str(r.get("error")))
+                    j = wait_job(r["job_id"]); last = r["job_id"]
+                    if not j or j.get("status") != "done": return finish("error", "AI issue fix did not finish cleanly")
+                if cov_bad:
+                    _auto_gp_upd(eid, state="fixing", log=f"Raising coverage (now {v.get('coverage')}%)")
+                    r = call("POST", "/api/project-management/sonar-report/ai-coverage/" + g["path"],
+                             json={"app_name": e["app"], "coverage": v.get("coverage"), "requirement": cov_bad.get("threshold") or 90})
+                    if not r.get("ok"): return finish("error", "AI coverage failed to start: " + str(r.get("error")))
+                    j = wait_job(r["job_id"]); last = r["job_id"]
+                    if not j or j.get("status") != "done": return finish("error", "AI coverage job did not finish cleanly")
+                if not last: return finish("stopped", "Quality gate failed but there are no issues or coverage gap to fix automatically")
+                if stopped(): return
+                _auto_gp_upd(eid, state="pushing", log="Committing and pushing")
+                pu = call("POST", f"/api/project-management/sonar-report/ai-push/{last}", json={})
+                if not pu.get("ok"): return finish("error", "Push failed: " + str(pu.get("error")) + " " + str(pu.get("output", ""))[-300:])
+                hist(pid, fixed=True, fix=f"{len(issues)} issue(s)" + (" + coverage" if cov_bad else "") if issues else "coverage")
+                # 4. make sure the branch is right and clean, then trigger GP again
+                # countdown before the next run - the user can cancel it from the GP project row
+                delay = int(e.get("delay_s", 60))
+                _auto_gp_upd(eid, state="countdown", retrigger_at=_tm.time() + delay, log=f"Sonar fixes pushed - next GP run in {delay}s (cancel from the project row)")
+                while _tm.time() < ent().get("retrigger_at", 0) and ent().get("state") == "countdown": _tm.sleep(1)
+                if ent().get("state") != "countdown": return
+                ok, why = repo_ok(e)
+                if not ok: return finish("stopped", "Not retriggering: " + why)
+                body = {**P, "auto_retrigger": False}
+                t = call("POST", "/api/tools/gp-run/trigger", json=body, timeout=60)
+                if not t.get("ok"): return finish("error", "Retrigger failed: " + str(t.get("error")))
+                n = int(e.get("retriggers", 0)) + 1
+                _auto_gp_upd(eid, state="waiting", retriggers=n, base_pid=int(pid), cycle_started=_tm.time(), run_id=t["run_id"],
+                             log=f"Retriggered GP ({n}/{e.get('max_retriggers', 1)})")
+        except Exception as ex:
+            _auto_gp_upd(eid, state="error", log=f"Unexpected error: {ex}")
+
+    def _auto_gp_start(eid):
+        with _auto_gp_lock:
+            t = _auto_gp_threads.get(eid)
+            if t and t.is_alive(): return
+            t = _threading.Thread(target=_auto_gp_worker, args=(eid,), daemon=True)
+            _auto_gp_threads[eid] = t; t.start()
+
+    def _auto_gp_register(data, run_id, base_pid=0):
+        import time as _tm
+        try:
+            with _auto_gp_lock:
+                d = _auto_gp_all()
+                d[run_id] = {"id": run_id, "app": data.get("app", "Payor"), "params": {k: v for k, v in data.items() if k not in ("auto_retrigger", "max_retriggers")},
+                             "max_retriggers": max(0, min(10, int(data.get("max_retriggers") or 1))), "retriggers": 0, "base_pid": base_pid,
+                             "state": "waiting", "cycle_started": _tm.time(), "created": _tm.time(), "log": []}
+                GP_ROOT.mkdir(parents=True, exist_ok=True)
+                import json as _j
+                _AUTO_GP_FILE.write_text(_j.dumps(d, indent=1), encoding="utf-8")
+            _auto_gp_start(run_id)
+        except Exception:
+            pass
+
+    def _GP_PROJECTS_MAXPID(app_name, branch):
+        """Highest existing project id for this feature branch (the row of the run we are about to start is newer)."""
+        try:
+            rows = api_gp_run_projects().get_json().get("rows", [])
+            return max([int(r.get("project_id") or 0) for r in rows if r.get("feature_branch", "").strip() == branch] or [0])
+        except Exception:
+            return 0
+
+    @app.route("/api/tools/gp-run/auto-retrigger", methods=["GET"])
+    def api_gp_auto_list():
+        app_name = request.args.get("app", "Payor")
+        items = [e for e in _auto_gp_all().values() if e.get("app") == app_name and not e.get("dismissed")]
+        for e in items: e["history"] = _auto_gp_runs(e)
+        items.sort(key=lambda e: e.get("created", 0), reverse=True)
+        return jsonify({"ok": True, "items": items[:10]})
+
+    @app.route("/api/tools/gp-run/auto-retrigger/<eid>/dismiss", methods=["POST"])
+    def api_gp_auto_dismiss(eid):
+        _auto_gp_upd(eid, dismissed=True)
+        return jsonify({"ok": True})
+
+    @app.route("/api/tools/gp-run/auto-retrigger/<eid>/stop", methods=["POST"])
+    def api_gp_auto_stop(eid):
+        e = _auto_gp_all().get(eid) or {}
+        if e.get("state") == "countdown":
+            _auto_gp_upd(eid, state="cancelled", log="Next GP run cancelled by user")
+        else:
+            _auto_gp_upd(eid, state="stopped", log="Stopped by user")
+        return jsonify({"ok": True})
+
+    try:       # resume watchers that were active when the server stopped
+        for _eid, _e in _auto_gp_all().items():
+            if _e.get("state") not in ("stopped", "done", "error", "cancelled"): _auto_gp_start(_eid)
+    except Exception:
+        pass
+
     @app.route("/api/tools/gp-run/trigger", methods=["POST"])
     def api_gp_run_trigger():
         import subprocess as _sp, uuid as _uuid, os as _os2, sys as _sys, time as _tm
@@ -14068,6 +14287,7 @@ def create_flask_app():
         cmd = [_sys.executable, "-c", _GP_LAUNCHER, str(codef),
                _sys.executable, str(GP_ROOT / "scripts" / "gprun_tool.py")] + _gp_args[1:]
         _env = {**_os2.environ, "PYTHONUNBUFFERED": "1"}
+        _auto_bp = _GP_PROJECTS_MAXPID(data.get("app", "Payor"), data.get("feature_branch", "")) if data.get("auto_retrigger") else 0
         try:
             with open(logf, "wb") as lh:
                 proc = _sp.Popen(
@@ -14078,6 +14298,8 @@ def create_flask_app():
             return jsonify({"ok": False, "error": str(e)}), 500
         _gp_run_save({"run_id": run_id, "pid": proc.pid, "app": data.get("app", "Payor"),
                       "status": "running", "returncode": None, "created": _tm.time()})
+        if data.get("auto_retrigger"):
+            _auto_gp_register(data, run_id, _auto_bp)
         return jsonify({"ok": True, "run_id": run_id, "pid": proc.pid})
 
     @app.route("/api/tools/gp-run/output/<run_id>", methods=["GET"])
