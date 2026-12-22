@@ -226,6 +226,28 @@ async function withCloneInfo(app, row) {
   return row
 }
 
+function ItBadge({ url, terminal, app }) {
+  const nav = useNavigate()
+  const [st, setSt] = useState(null)
+  useEffect(() => {
+    if (!url || !terminal) { setSt(null); return }
+    let alive = true
+    fetch(`/api/tools/gp-it-report/status?terminal=1&url=${encodeURIComponent(url)}`).then(r => r.json())
+      .then(d => { if (alive && d.ok) setSt(d) }).catch(() => {})
+    return () => { alive = false }
+  }, [url, terminal])
+  if (!st || !st.available) return <span style={{ color: 'var(--text-muted)' }}>—</span>
+  const bad = st.fail > 0
+  return (
+    <span onClick={bad ? () => nav(`/developer-tools/gp-it-report?url=${encodeURIComponent(url)}&app=${encodeURIComponent(app || '')}`) : undefined}
+      title={bad ? `${st.fail} failed, ${st.pass} passed - click to open the GP IT Report` : `${st.pass} passed`}
+      style={{ fontSize: 11, padding: '1px 7px', borderRadius: 8, whiteSpace: 'nowrap', cursor: bad ? 'pointer' : 'default',
+               border: `1px solid ${bad ? '#e53935' : '#4caf50'}`, color: bad ? '#e53935' : '#4caf50' }}>
+      {bad ? `✖ ${st.fail} failed` : `✔ ${st.pass}`}
+    </span>
+  )
+}
+
 function AutoBadge({ auto }) {
   const [, tick] = useState(0)
   useEffect(() => { if (auto?.state !== 'countdown') return; const id = setInterval(() => tick(n => n + 1), 1000); return () => clearInterval(id) }, [auto?.state])
@@ -1330,7 +1352,8 @@ export default function GpRunPage() {
       ) : (
         <>
           <div className="table-wrap">
-            <table>
+            <style>{`.gp-tbl th,.gp-tbl td{padding:6px 5px !important;font-size:12px;white-space:nowrap}`}</style>
+            <table className="gp-tbl">
               <thead>
                 <tr>
                   <th style={{ width: 28 }}></th>
@@ -1344,6 +1367,7 @@ export default function GpRunPage() {
                   <th>PR</th>
                   <th>Jenkins</th>
                   <th>Sonar</th>
+                  <th>IT</th>
                   <th>Triggered At</th>
                   <th style={{ width: 100 }}></th>
                 </tr>
@@ -1358,6 +1382,7 @@ export default function GpRunPage() {
                   const effSonarQg = live.sonar_qg   || row.sonar_qg  || ''
                   const isOpen     = !!expanded[pid]
                   const isElig     = effStatus && !TERMINAL.has(effStatus.toLowerCase())
+                  const isTerm = !!effStatus && TERMINAL.has(effStatus.toLowerCase())
                   const isSpin     = refreshing.has(pid)
                   const jid        = (row.job_id || '').replace(/^#/, '')
                   const ticketHref = jiraBase && row.ticket_id ? `${jiraBase}/browse/${row.ticket_id}` : ''
@@ -1384,19 +1409,19 @@ export default function GpRunPage() {
                           {branchHref
                             ? <a href={branchHref} target="_blank" rel="noreferrer"
                                  className="mono" style={{ fontSize: 12 }} title={row.feature_branch}>
-                                {row.feature_branch.slice(0, 28)}{row.feature_branch.length > 28 ? '…' : ''}
+                                {row.feature_branch.slice(0, 20)}{row.feature_branch.length > 20 ? '…' : ''}
                               </a>
                             : <span className="mono" style={{ fontSize: 12, color: row.feature_branch ? 'var(--text)' : 'var(--text-muted)' }} title={row.feature_branch}>
-                                {row.feature_branch ? row.feature_branch.slice(0, 28) : '—'}
+                                {row.feature_branch ? row.feature_branch.slice(0, 20) : '—'}
                               </span>}
                         </td>
                         <td onClick={e => e.stopPropagation()}>
                           {destHref
                             ? <a href={destHref} target="_blank" rel="noreferrer"
                                  className="mono" style={{ fontSize: 12 }} title={row.dest_branch}>
-                                {row.dest_branch.slice(0, 20)}{row.dest_branch.length > 20 ? '…' : ''}
+                                {row.dest_branch.slice(0, 14)}{row.dest_branch.length > 14 ? '…' : ''}
                               </a>
-                            : <span className="mono" style={{ fontSize: 12 }} title={row.dest_branch}>{row.dest_branch ? row.dest_branch.slice(0, 20) : '—'}</span>}
+                            : <span className="mono" style={{ fontSize: 12 }} title={row.dest_branch}>{row.dest_branch ? row.dest_branch.slice(0, 14) : '—'}</span>}
                         </td>
                         <td><StatusBadge value={effStatus} /><AutoBadge auto={row.auto} /></td>
                         <td>
@@ -1425,6 +1450,9 @@ export default function GpRunPage() {
                             : row.sonar
                               ? <span className="mono" style={{ fontSize: 12, color: row.sonar === 'yes' ? 'var(--text)' : 'var(--text-muted)' }}>{row.sonar}</span>
                               : <span style={{ color: 'var(--text-muted)' }}>—</span>}
+                        </td>
+                        <td onClick={e => e.stopPropagation()}>
+                          <ItBadge url={row.jenkins_url} terminal={isTerm} app={activeApp} />
                         </td>
                         <td>
                           <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
@@ -1458,7 +1486,7 @@ export default function GpRunPage() {
                       </tr>
                       {isOpen && (
                         <tr>
-                          <td colSpan={13} style={{ background: 'var(--surface2)', padding: '12px 16px 12px 32px' }}>
+                          <td colSpan={14} style={{ background: 'var(--surface2)', padding: '12px 16px 12px 32px' }}>
                             <DetailPanel row={row} live={live} jiraBase={jiraBase} githubRepo={githubRepo} />
                           </td>
                         </tr>
@@ -1782,7 +1810,8 @@ export function GpRunTab({ app, branch, releaseBranch: _releaseBranchProp, featu
       ) : (
         <>
           <div className="table-wrap">
-            <table>
+            <style>{`.gp-tbl th,.gp-tbl td{padding:6px 5px !important;font-size:12px;white-space:nowrap}`}</style>
+            <table className="gp-tbl">
               <thead>
                 <tr>
                   <th style={{ width: 28 }}></th>
@@ -1796,6 +1825,7 @@ export function GpRunTab({ app, branch, releaseBranch: _releaseBranchProp, featu
                   <th>PR</th>
                   <th>Jenkins</th>
                   <th>Sonar</th>
+                  <th>IT</th>
                   <th>Triggered At</th>
                   <th style={{ width: 100 }}></th>
                 </tr>
@@ -1810,6 +1840,7 @@ export function GpRunTab({ app, branch, releaseBranch: _releaseBranchProp, featu
                   const effSonarQg = live.sonar_qg   || row.sonar_qg  || ''
                   const isOpen    = !!expanded[pid]
                   const isElig    = effStatus && !TERMINAL.has(effStatus.toLowerCase())
+                  const isTerm = !!effStatus && TERMINAL.has(effStatus.toLowerCase())
                   const isSpin    = refreshing.has(pid)
                   const jid       = (row.job_id || '').replace(/^#/, '')
                   const ticketHref = jiraBase && row.ticket_id ? `${jiraBase}/browse/${row.ticket_id}` : ''
@@ -1829,13 +1860,13 @@ export function GpRunTab({ app, branch, releaseBranch: _releaseBranchProp, featu
                         </td>
                         <td onClick={e => e.stopPropagation()}>
                           {branchHref
-                            ? <a href={branchHref} target="_blank" rel="noreferrer" className="mono" style={{ fontSize: 12 }} title={row.feature_branch}>{row.feature_branch.slice(0, 28)}{row.feature_branch.length > 28 ? '…' : ''}</a>
-                            : <span className="mono" style={{ fontSize: 12, color: row.feature_branch ? 'var(--text)' : 'var(--text-muted)' }} title={row.feature_branch}>{row.feature_branch ? row.feature_branch.slice(0, 28) : '—'}</span>}
+                            ? <a href={branchHref} target="_blank" rel="noreferrer" className="mono" style={{ fontSize: 12 }} title={row.feature_branch}>{row.feature_branch.slice(0, 20)}{row.feature_branch.length > 20 ? '…' : ''}</a>
+                            : <span className="mono" style={{ fontSize: 12, color: row.feature_branch ? 'var(--text)' : 'var(--text-muted)' }} title={row.feature_branch}>{row.feature_branch ? row.feature_branch.slice(0, 20) : '—'}</span>}
                         </td>
                         <td onClick={e => e.stopPropagation()}>
                           {destHref
-                            ? <a href={destHref} target="_blank" rel="noreferrer" className="mono" style={{ fontSize: 12 }} title={row.dest_branch}>{row.dest_branch.slice(0, 20)}{row.dest_branch.length > 20 ? '…' : ''}</a>
-                            : <span className="mono" style={{ fontSize: 12 }} title={row.dest_branch}>{row.dest_branch ? row.dest_branch.slice(0, 20) : '—'}</span>}
+                            ? <a href={destHref} target="_blank" rel="noreferrer" className="mono" style={{ fontSize: 12 }} title={row.dest_branch}>{row.dest_branch.slice(0, 14)}{row.dest_branch.length > 14 ? '…' : ''}</a>
+                            : <span className="mono" style={{ fontSize: 12 }} title={row.dest_branch}>{row.dest_branch ? row.dest_branch.slice(0, 14) : '—'}</span>}
                         </td>
                         <td><StatusBadge value={effStatus} /><AutoBadge auto={row.auto} /></td>
                         <td>
@@ -1860,6 +1891,9 @@ export function GpRunTab({ app, branch, releaseBranch: _releaseBranchProp, featu
                             : row.sonar
                               ? <span className="mono" style={{ fontSize: 12, color: row.sonar === 'yes' ? 'var(--text)' : 'var(--text-muted)' }}>{row.sonar}</span>
                               : <span style={{ color: 'var(--text-muted)' }}>—</span>}
+                        </td>
+                        <td onClick={e => e.stopPropagation()}>
+                          <ItBadge url={row.jenkins_url} terminal={isTerm} app={app} />
                         </td>
                         <td>
                           <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
@@ -1892,7 +1926,7 @@ export function GpRunTab({ app, branch, releaseBranch: _releaseBranchProp, featu
                       </tr>
                       {isOpen && (
                         <tr>
-                          <td colSpan={13} style={{ background: 'var(--surface2)', padding: '12px 16px 12px 32px' }}>
+                          <td colSpan={14} style={{ background: 'var(--surface2)', padding: '12px 16px 12px 32px' }}>
                             <DetailPanel row={row} live={live} jiraBase={jiraBase} githubRepo={githubRepo} />
                           </td>
                         </tr>

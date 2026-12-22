@@ -39947,6 +39947,301 @@ sys.exit(out.channel.recv_exit_status())
         q = r.json()
         return jsonify({"ok": True, "created": not pr, "pr": {"number": q["number"], "title": q["title"], "body": q.get("body") or "", "html_url": q["html_url"], "base": q["base"]["ref"]}})
 
+    # ── Tools > GP IT Report: failed ITs of a GP (Jenkins) build, with local / remote re-run ──
+    _GPIT_DIR = Path(__file__).parent.parent.parent / "Tools" / "GPITReportGenerator"
+    _GPIT_DEFAULTS = {"report_suffix": "/testReport/api/json", "app": "Payor", "scope": "local", "module": "", "vm_ip": ""}
+
+    def _gpit_cfg():
+        import json as _j
+        d = dict(_GPIT_DEFAULTS)
+        try: d.update(_j.loads((_GPIT_DIR / "config.json").read_text(encoding="utf-8")))
+        except Exception: pass
+        return d
+
+    def _gpit_auth():
+        import openpyxl as _xl
+        u = t = ""
+        try:
+            wb = _xl.load_workbook(str(WORKFLOWS_ROOT / "secrets.xlsx"), read_only=True, data_only=True)
+            for sh in wb.sheetnames:
+                for r in wb[sh].iter_rows(min_row=2, values_only=True):
+                    if r and r[0] and r[1] is not None:
+                        k = str(r[0]).strip()
+                        if k == "jenkins_username": u = str(r[1]).strip()
+                        elif k in ("jenkins_api_token", "jenkins_password") and not t: t = str(r[1]).strip()
+            wb.close()
+        except Exception:
+            pass
+        return (u, t) if u and t else None
+
+    def _gpit_base(url):
+        import re as _re
+        u = str(url or "").strip().split("?")[0].rstrip("/")
+        u = _re.split(r"/testReport|/api/json|/console", u)[0]
+        return u.rstrip("/")
+
+    def _gpit_get(url, suffix, tree=None):
+        import requests as _rq, urllib3 as _u3
+        _u3.disable_warnings()
+        full = url + "/" + suffix.strip().lstrip("/")
+        r = _rq.get(full, auth=_gpit_auth(), params={"tree": tree} if tree else None, timeout=120, verify=False)
+        return r
+
+    @app.route("/api/tools/gp-it-report/config", methods=["GET", "POST"])
+    def api_gpit_config():
+        import json as _j
+        if request.method == "POST":
+            b = request.get_json() or {}
+            d = _gpit_cfg()
+            for k in _GPIT_DEFAULTS:
+                if k in b: d[k] = str(b[k] or "").strip()
+            if not d["report_suffix"]: d["report_suffix"] = _GPIT_DEFAULTS["report_suffix"]
+            _GPIT_DIR.mkdir(parents=True, exist_ok=True)
+            (_GPIT_DIR / "config.json").write_text(_j.dumps(d, indent=1), encoding="utf-8")
+        return jsonify({"ok": True, **_gpit_cfg()})
+
+    @app.route("/api/tools/gp-it-report/report", methods=["POST"])
+    def api_gpit_report():
+        import json as _j
+        b = request.get_json() or {}
+        base = _gpit_base(b.get("url"))
+        if not base.startswith("http"): return jsonify({"ok": False, "error": "Enter the GP job URL, e.g. http://host/job/apache/job/payor-end-to-end/1316"})
+        cfg = _gpit_cfg()
+        try:
+            r = _gpit_get(base, cfg["report_suffix"])
+        except Exception as e:
+            return jsonify({"ok": False, "error": f"Could not reach Jenkins: {e}"})
+        if r.status_code == 404: return jsonify({"ok": False, "error": "No test report for this build (404) - the build has no test results, or the report path is wrong."})
+        if r.status_code in (401, 403): return jsonify({"ok": False, "error": "Jenkins authentication failed - check jenkins_username / jenkins_api_token in secrets.xlsx."})
+        if r.status_code != 200: return jsonify({"ok": False, "error": f"Jenkins returned HTTP {r.status_code}"})
+        try: j = r.json()
+        except Exception: return jsonify({"ok": False, "error": "Jenkins did not return JSON - check the report path."})
+        suites = list(j.get("suites") or [])
+        for ch in (j.get("childReports") or []): suites += (ch.get("result") or {}).get("suites") or []
+        cut = lambda t: (t or "")[:200000]
+        failed, passed, skipped = [], 0, 0
+        for su in suites:
+            for c in su.get("cases") or []:
+                st = str(c.get("status") or "").upper()
+                if st in ("FAILED", "REGRESSION"):
+                    failed.append({"cls": c.get("className") or "", "name": c.get("name") or "", "status": st, "duration": c.get("duration"),
+                                   "error": c.get("errorDetails") or "", "stack": cut(c.get("errorStackTrace")),
+                                   "stdout": cut(c.get("stdout")), "stderr": cut(c.get("stderr"))})
+                elif st == "SKIPPED": skipped += 1
+                else: passed += 1
+        res = {"ok": True, "url": base, "failed": failed, "passed": passed, "skipped": skipped, "total": passed + skipped + len(failed)}
+        try:
+            _GPIT_DIR.mkdir(parents=True, exist_ok=True)
+            (_GPIT_DIR / "last_report.json").write_text(_j.dumps(res), encoding="utf-8")
+        except Exception:
+            pass
+        return jsonify(res)
+
+    @app.route("/api/tools/gp-it-report/locate", methods=["POST"])
+    def api_gpit_locate():
+        """Which module of the local checkout holds each failed IT class (configured test modules first, then every module). "" = absent."""
+        b = request.get_json() or {}
+        app_name = str(b.get("app") or "Payor").lower()
+        wanted = {str(c) for c in (b.get("classes") or []) if c}
+        src = _it_srcdir(app_name)
+        if not src or not Path(src).exists():
+            return jsonify({"ok": False, "error": "Project source folder not found for " + app_name})
+        found = {}
+        def scan(mods):
+            for c in _it_index(app_name, mods):
+                if c["fqcn"] in wanted and c["fqcn"] not in found: found[c["fqcn"]] = c["module"]
+        cfg_mods, _ = _it_load("local", app_name)
+        scan(cfg_mods)
+        if wanted - set(found):
+            allm = sorted(d.name for d in Path(src).iterdir() if d.is_dir() and (d / "pom.xml").exists() and d.name not in cfg_mods)
+            scan(allm)
+        return jsonify({"ok": True, "modules": {c: found.get(c, "") for c in wanted}})
+
+    # ── GP IT Report: server-side re-run queue (keeps running when the browser / DWB window is closed; only an explicit abort stops it) ──
+    _gpit_lock = _threading.RLock()
+    _gpit_workers = {}
+
+    def _gpit_sp(url):
+        import hashlib as _h
+        return _GPIT_DIR / "runs" / (_h.md5(_gpit_base(url).encode()).hexdigest()[:12] + ".json")
+
+    def _gpit_load(url):
+        import json as _j
+        try: return _j.loads(_gpit_sp(url).read_text(encoding="utf-8"))
+        except Exception: return {"url": _gpit_base(url), "results": {}, "batch": {}}
+
+    def _gpit_upd(url, fn):
+        import json as _j
+        with _gpit_lock:
+            st = _gpit_load(url); fn(st)
+            sp = _gpit_sp(url); sp.parent.mkdir(parents=True, exist_ok=True)
+            sp.write_text(_j.dumps(st), encoding="utf-8")
+            return st
+
+    def _gpit_reason(out):
+        import re as _re
+        t = _re.sub(r"\x1b\[[0-9;]*m", "", out or "")
+        m = _re.search(r"\[ERROR\]\s+[\w.$]+[.#]\w+:\d+\s+(.+)", t)
+        if not m: m = _re.search(r"(?:AssertionError|\w+Exception|\w+Error)[:\s]+([^\r\n]{3,300})", t)
+        return m.group(1).strip()[:300] if m else ""
+
+    def _gpit_worker(url):
+        import requests as _rq, time as _tm
+        base = f"http://127.0.0.1:{int(_IDP_CFG.get('server_port', 5556))}"
+        def call(m, path, **kw): return _rq.request(m, base + path, timeout=60, **kw).json()
+        while True:
+            b = _gpit_load(url).get("batch") or {}
+            if b.get("state") != "running": return
+            scope, appn = b.get("scope", "local"), str(b.get("app", "payor")).lower()
+            vq = f"?vm_ip={b['vm_ip']}" if scope == "remote" and b.get("vm_ip") else ""
+            if b.get("abort"):
+                job = b.get("job")
+                if job:
+                    try: call("POST", f"/api/project-management/sonar-report/ai-abort/{job}")
+                    except Exception: pass
+                def fin(st):
+                    cur = st["batch"].get("current")
+                    if cur and st["results"].get(cur, {}).get("state") == "running":
+                        r = st["results"][cur]; r["state"] = "aborted"; r["end"] = _tm.time(); r["ms"] = int((r["end"] - r["start"]) * 1000)
+                    st["batch"].update(state="aborted", current="", job="", queue=[])
+                _gpit_upd(url, fin); return
+            cur, job = b.get("current"), b.get("job")
+            if not cur:
+                q = list(b.get("queue") or [])
+                if not q:
+                    _gpit_upd(url, lambda st: st["batch"].update(state="done", current="", job="")); return
+                it = q[0]; rk = f"{scope}|{it['key']}"
+                try:
+                    d = call("POST", f"/api/it/{scope}/{appn}/run{vq}", json={"module": it.get("module", ""), "cls": it["cls"].split(".")[-1], "method": it["method"], "auto_module": True})
+                except Exception as e:
+                    d = {"ok": False, "error": str(e)}
+                def start(st):
+                    st["batch"]["queue"] = q[1:]
+                    if d.get("ok"):
+                        st["batch"].update(current=rk, job=d["job_id"])
+                        st["results"][rk] = {"state": "running", "start": _tm.time(), "job": d["job_id"], "module": it.get("module", "")}
+                    else:
+                        st["results"][rk] = {"state": "failed", "start": _tm.time(), "ms": 0, "reason": str(d.get("error") or "could not start"), "log": str(d.get("error") or "")}
+                _gpit_upd(url, start); continue
+            try: j = call("GET", f"/api/project-management/sonar-report/ai-job/{job}")
+            except Exception: _tm.sleep(3); continue
+            if j.get("ok") is False: j = {"status": "failed", "output": "job not found"}
+            if j.get("status") == "running": _tm.sleep(3); continue
+            out = j.get("output") or ""
+            def done(st):
+                r = st["results"].get(cur) or {}
+                r["end"] = _tm.time(); r["ms"] = int((r["end"] - r.get("start", r["end"])) * 1000)
+                r["state"] = "passed" if j.get("status") == "done" else ("aborted" if j.get("status") == "aborted" else "failed")
+                r["reason"] = "" if r["state"] == "passed" else _gpit_reason(out)
+                r["log"] = out[-150000:]
+                st["results"][cur] = r; st["batch"].update(current="", job="")
+            _gpit_upd(url, done)
+
+    def _gpit_ensure(url):
+        with _gpit_lock:
+            t = _gpit_workers.get(_gpit_base(url))
+            if t and t.is_alive(): return
+            t = _threading.Thread(target=_gpit_worker, args=(url,), daemon=True)
+            _gpit_workers[_gpit_base(url)] = t; t.start()
+
+    @app.route("/api/tools/gp-it-report/run", methods=["POST"])
+    def api_gpit_run():
+        import time as _tm
+        b = request.get_json() or {}
+        url = _gpit_base(b.get("url"))
+        items = [i for i in (b.get("items") or []) if i.get("cls") and i.get("method")]
+        if not url or not items: return jsonify({"ok": False, "error": "Nothing to run"})
+        if (_gpit_load(url).get("batch") or {}).get("state") == "running": return jsonify({"ok": False, "error": "A run is already in progress for this report"})
+        scope = "remote" if b.get("scope") == "remote" else "local"
+        if scope == "remote" and not str(b.get("vm_ip") or "").strip(): return jsonify({"ok": False, "error": "Select a remote VM in the configuration first."})
+        def init(st):
+            st["batch"] = {"id": _uuid_mod.uuid4().hex[:8], "state": "running", "scope": scope, "app": b.get("app") or "Payor", "vm_ip": str(b.get("vm_ip") or "").strip(),
+                           "queue": items, "total": len(items), "current": "", "job": "", "abort": False, "started": _tm.time()}
+            for i in items: st["results"][f"{scope}|{i['key']}"] = {"state": "queued"}
+        _gpit_upd(url, init); _gpit_ensure(url)
+        return jsonify({"ok": True})
+
+    @app.route("/api/tools/gp-it-report/state", methods=["GET"])
+    def api_gpit_state():
+        st = _gpit_load(request.args.get("url"))
+        for r in st.get("results", {}).values():
+            if r.get("state") == "running" and r.get("start"):
+                import time as _tm; r["ms"] = int((_tm.time() - r["start"]) * 1000)
+        return jsonify({"ok": True, "results": st.get("results", {}), "batch": st.get("batch", {})})
+
+    @app.route("/api/tools/gp-it-report/abort", methods=["POST"])
+    def api_gpit_abort():
+        url = (request.get_json() or {}).get("url")
+        st = _gpit_upd(url, lambda st: st["batch"].update(abort=True) if st.get("batch") else None)
+        job = (st.get("batch") or {}).get("job")
+        if job:
+            import requests as _rq
+            try: _rq.post(f"http://127.0.0.1:{int(_IDP_CFG.get('server_port', 5556))}/api/project-management/sonar-report/ai-abort/{job}", timeout=30)
+            except Exception: pass
+        _gpit_ensure(url)
+        return jsonify({"ok": True})
+
+    @app.route("/api/tools/gp-it-report/export", methods=["POST"])
+    def api_gpit_export():
+        import io as _io, csv as _csv, html as _html; from flask import Response
+        b = request.get_json() or {}
+        fmt = str(b.get("format") or "csv").lower()
+        cols = ["Class", "Method", "Module", "Jenkins failure", "Local", "Local time", "Local failure", "Remote", "Remote time", "Remote failure", "Outcome"]
+        rows = [[str(r.get(c.lower().replace(" ", "_"), "") or "") for c in cols] for r in (b.get("rows") or [])]
+        name = "gp_it_report"
+        if fmt == "xlsx":
+            import openpyxl as _xl
+            from openpyxl.styles import Font, PatternFill
+            wb = _xl.Workbook(); ws = wb.active; ws.title = "GP IT Report"
+            ws.append(cols)
+            for c in ws[1]: c.font = Font(bold=True, color="FFFFFF"); c.fill = PatternFill("solid", fgColor="1F4E78")
+            for r in rows: ws.append(r)
+            for i, w in enumerate([60, 40, 16, 60, 10, 12, 60, 10, 12, 60, 22], 1): ws.column_dimensions[_xl.utils.get_column_letter(i)].width = w
+            buf = _io.BytesIO(); wb.save(buf)
+            return Response(buf.getvalue(), mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={"Content-Disposition": f"attachment; filename={name}.xlsx"})
+        if fmt == "html":
+            colr = {"Passed": "#e8f5e9", "Failed - same reason": "#fff3e0", "Failed - different reason": "#f3e5f5"}
+            trs = "".join(f"<tr style='background:{colr.get(r[-1], '')}'>" + "".join(f"<td>{_html.escape(v)}</td>" for v in r) + "</tr>" for r in rows)
+            doc = (f"<html><head><meta charset='utf-8'><title>GP IT Report</title><style>body{{font-family:Segoe UI,Arial;font-size:13px}}table{{border-collapse:collapse}}"
+                   f"td,th{{border:1px solid #ccc;padding:4px 8px;vertical-align:top}}th{{background:#1f4e78;color:#fff}}</style></head><body><h2>GP IT Report</h2><p>{_html.escape(str(b.get('url') or ''))}</p>"
+                   f"<table><tr>{''.join(f'<th>{c}</th>' for c in cols)}</tr>{trs}</table></body></html>")
+            return Response(doc, mimetype="text/html", headers={"Content-Disposition": f"attachment; filename={name}.html"})
+        buf = _io.StringIO(); w = _csv.writer(buf); w.writerow(cols); w.writerows(rows)
+        return Response("\ufeff" + buf.getvalue(), mimetype="text/csv", headers={"Content-Disposition": f"attachment; filename={name}.csv"})
+
+    try:       # resume re-run queues that were active when the server stopped (the Maven jobs themselves keep running)
+        for _gf in (_GPIT_DIR / "runs").glob("*.json"):
+            import json as _jj
+            _g = _jj.loads(_gf.read_text(encoding="utf-8"))
+            if (_g.get("batch") or {}).get("state") == "running": _gpit_ensure(_g["url"])
+    except Exception:
+        pass
+
+    @app.route("/api/tools/gp-it-report/status", methods=["GET"])
+    def api_gpit_status():
+        """IT result counts of one GP build (for the GP Job table badge). Terminal builds are cached."""
+        import json as _j
+        base = _gpit_base(request.args.get("url"))
+        if not base.startswith("http"): return jsonify({"ok": False})
+        terminal = request.args.get("terminal") == "1"
+        cp = _GPIT_DIR / "status_cache.json"
+        try: cache = _j.loads(cp.read_text(encoding="utf-8"))
+        except Exception: cache = {}
+        if terminal and base in cache: return jsonify({"ok": True, **cache[base]})
+        try:
+            r = _gpit_get(base, _gpit_cfg()["report_suffix"], tree="failCount,passCount,skipCount")
+        except Exception:
+            return jsonify({"ok": False})
+        if r.status_code == 404: out = {"available": False, "fail": 0, "pass": 0, "skip": 0}
+        elif r.status_code == 200:
+            j = r.json(); out = {"available": True, "fail": int(j.get("failCount") or 0), "pass": int(j.get("passCount") or 0), "skip": int(j.get("skipCount") or 0)}
+        else: return jsonify({"ok": False})
+        if terminal:
+            cache[base] = out
+            try: _GPIT_DIR.mkdir(parents=True, exist_ok=True); cp.write_text(_j.dumps(cache), encoding="utf-8")
+            except Exception: pass
+        return jsonify({"ok": True, **out})
+
     @app.route("/api/it/<scope>/<app_name>/config", methods=["GET"])
     def api_it_config_get(scope, app_name):
         modules, props = _it_load(scope, app_name)
@@ -40341,7 +40636,7 @@ sys.exit(out.channel.recv_exit_status())
         dbg_param = _it_debug_load(scope, app_name)[0] if debug else ""
         if debug and _jre.search(r"[;&|<>`$\n\r]", dbg_param):
             return jsonify({"ok": False, "error": "The debug parameter contains characters that are not allowed"})
-        if module not in modules:
+        if module not in modules and not (body.get("auto_module") and _IT_NAME_RE.match(module)):
             return jsonify({"ok": False, "error": "Module is not configured as a test module"})
         if not _IT_NAME_RE.match(cls) or (method and not _IT_NAME_RE.match(method)):
             return jsonify({"ok": False, "error": "Invalid test class / method name"})

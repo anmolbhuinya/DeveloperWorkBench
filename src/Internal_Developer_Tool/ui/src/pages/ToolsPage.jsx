@@ -10,6 +10,13 @@ const CARDS = [
     desc: 'Generate an Excel report from a SonarQube Pull Request analysis',
   },
   {
+    id: 'gp-it',
+    path: '/developer-tools/gp-it-report',
+    icon: '🧪',
+    title: 'GP IT Report',
+    desc: 'List the failed integration tests of a GP Jenkins build, see stack traces and re-run them locally or remotely',
+  },
+  {
     id: 'rparity',
     path: '/developer-tools/regression-parity',
     icon: '⚖️',
