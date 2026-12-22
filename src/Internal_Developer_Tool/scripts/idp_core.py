@@ -40186,7 +40186,7 @@ sys.exit(out.channel.recv_exit_status())
         import io as _io, csv as _csv, html as _html; from flask import Response
         b = request.get_json() or {}
         fmt = str(b.get("format") or "csv").lower()
-        cols = ["Class", "Method", "Module", "Jenkins failure", "Local", "Local time", "Local failure", "Remote", "Remote time", "Remote failure", "Outcome"]
+        cols = ["Class", "Method", "Module", "GP failure", "Regression", "Local", "Local time", "Local failure", "Remote", "Remote time", "Remote failure", "Outcome"]
         rows = [[str(r.get(c.lower().replace(" ", "_"), "") or "") for c in cols] for r in (b.get("rows") or [])]
         name = "gp_it_report"
         if fmt == "xlsx":
@@ -40196,7 +40196,7 @@ sys.exit(out.channel.recv_exit_status())
             ws.append(cols)
             for c in ws[1]: c.font = Font(bold=True, color="FFFFFF"); c.fill = PatternFill("solid", fgColor="1F4E78")
             for r in rows: ws.append(r)
-            for i, w in enumerate([60, 40, 16, 60, 10, 12, 60, 10, 12, 60, 22], 1): ws.column_dimensions[_xl.utils.get_column_letter(i)].width = w
+            for i, w in enumerate([60, 40, 16, 60, 60, 10, 12, 60, 10, 12, 60, 22], 1): ws.column_dimensions[_xl.utils.get_column_letter(i)].width = w
             buf = _io.BytesIO(); wb.save(buf)
             return Response(buf.getvalue(), mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={"Content-Disposition": f"attachment; filename={name}.xlsx"})
         if fmt == "html":
@@ -40216,6 +40216,26 @@ sys.exit(out.channel.recv_exit_status())
             if (_g.get("batch") or {}).get("state") == "running": _gpit_ensure(_g["url"])
     except Exception:
         pass
+
+    @app.route("/api/tools/gp-it-report/regression", methods=["POST"])
+    def api_gpit_regression():
+        """Result of every test of a regression (parity) build: {Class#method: {status, error}}."""
+        base = _gpit_base((request.get_json() or {}).get("url"))
+        if not base.startswith("http"): return jsonify({"ok": False, "error": "Enter the regression job URL"})
+        try: r = _gpit_get(base, _gpit_cfg()["report_suffix"])
+        except Exception as e: return jsonify({"ok": False, "error": f"Could not reach the regression Jenkins: {e}"})
+        if r.status_code != 200: return jsonify({"ok": False, "error": f"Regression Jenkins returned HTTP {r.status_code}" + (" - no test report for this build" if r.status_code == 404 else "")})
+        try: j = r.json()
+        except Exception: return jsonify({"ok": False, "error": "Regression Jenkins did not return JSON - check the report path."})
+        suites = list(j.get("suites") or [])
+        for ch in (j.get("childReports") or []): suites += (ch.get("result") or {}).get("suites") or []
+        out = {}
+        for su in suites:
+            for c in su.get("cases") or []:
+                st = str(c.get("status") or "").upper()
+                err = (c.get("errorDetails") or c.get("errorStackTrace") or "").strip().split("\n")[0][:300]
+                out[f"{c.get('className') or ''}#{c.get('name') or ''}"] = {"status": "failed" if st in ("FAILED", "REGRESSION") else ("skipped" if st == "SKIPPED" else "passed"), "error": err}
+        return jsonify({"ok": True, "tests": out})
 
     @app.route("/api/tools/gp-it-report/status", methods=["GET"])
     def api_gpit_status():

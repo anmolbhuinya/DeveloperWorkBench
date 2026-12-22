@@ -82,6 +82,21 @@ export default function GpItReportPage() {
   const [gmode, setGmode] = useState('reason')
   const [openG, setOpenG] = useState({})
   const [mods, setMods] = useState(null)
+  const [regUrl, setRegUrl] = useState(localStorage.getItem('gpit.reg') || '')
+  const [reg, setReg] = useState(null)       // { 'Class#method': { status, error } } of the regression build
+  const [regErr, setRegErr] = useState('')
+  const [tab, setTab] = useState('all')
+  async function loadReg(u) {
+    const t = (u ?? regUrl).trim(); setRegErr('')
+    localStorage.setItem('gpit.reg', t)
+    if (!t) { setReg(null); return }
+    try { const d = await (await fetch('/api/tools/gp-it-report/regression', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: t }) })).json(); if (d.ok) setReg(d.tests); else { setReg(null); setRegErr(d.error || 'Failed') } }
+    catch { setReg(null); setRegErr('Could not reach the server.') }
+  }
+  useEffect(() => { if (rep && regUrl.trim() && !reg) loadReg() }, [rep])   // eslint-disable-line
+  const regOf = f => reg ? (reg[`${f.cls}#${f.name}`] || null) : undefined
+  const regLine = f => { if (reg == null) return ''; const r = regOf(f); return !r ? 'Regression: not in the regression run' : r.status === 'failed' ? `Regression: ${r.error || 'failed'}` : `Regression: ${r.status}` }
+  const regTone = f => { const r = regOf(f); return r && r.status === 'passed' ? C.pass : r && r.status === 'failed' ? '#7e57c2' : C.mute }
   const repUrl = rep?.url || ''
   const scope = cfg.scope
   const R = k => results[`${scope}|${k}`]
@@ -181,7 +196,7 @@ export default function GpItReportPage() {
     const m = new Map()
     failed.forEach(f => {
       const o = outcome(f)
-      const g = gmode === 'reason' ? groupKey(f) : (o === 'passed' ? 'Passed' : o === 'same' ? 'Failed - same reason as Jenkins' : o === 'diff' ? 'Failed - different reason' : o === 'absent' ? 'Absent locally' : o === 'aborted' ? 'Aborted' : 'Not run yet')
+      const g = gmode === 'reason' ? groupKey(f) : (o === 'passed' ? 'Passed' : o === 'same' ? 'Failed - same reason as GP' : o === 'diff' ? 'Failed - different reason' : o === 'absent' ? 'Absent locally' : o === 'aborted' ? 'Aborted' : 'Not run yet')
       if (!m.has(g)) m.set(g, []); m.get(g).push(f)
     })
     return [...m.entries()].sort((a, b) => b[1].length - a[1].length)
@@ -190,7 +205,7 @@ export default function GpItReportPage() {
   const exportRows = () => failed.map(f => {
     const L = results[`local|${key(f)}`], Rm = results[`remote|${key(f)}`]
     const o = outcome(f)
-    return { class: f.cls, method: f.name, module: mods ? mods[f.cls] || '(absent)' : '', jenkins_failure: `Jenkins: ${firstLine(f)}`,
+    return { class: f.cls, method: f.name, module: mods ? mods[f.cls] || '(absent)' : '', gp_failure: `GP: ${firstLine(f)}`, regression: regLine(f),
       local: L?.state || '', local_time: fmtMs(L?.ms), local_failure: L?.reason ? `Local: ${L.reason}` : '',
       remote: Rm?.state || '', remote_time: fmtMs(Rm?.ms), remote_failure: Rm?.reason ? `Remote: ${Rm.reason}` : '', outcome: OUT[o][0] }
   })
@@ -215,7 +230,8 @@ export default function GpItReportPage() {
     const r = R(key(f))
     return (
       <div style={{ fontSize: 11, lineHeight: 1.35 }}>
-        <div style={{ color: '#e57373', wordBreak: 'break-word' }}>Jenkins: {firstLine(f) || '—'}</div>
+        <div style={{ color: '#e57373', wordBreak: 'break-word' }}>GP: {firstLine(f) || '—'}</div>
+        {regLine(f) && <div style={{ color: regTone(f), wordBreak: 'break-word' }}>{regLine(f)}</div>}
         {r && r.state !== 'passed' && r.reason && <div style={{ color: outcome(f) === 'same' ? C.same : C.diff, wordBreak: 'break-word' }}>{scope === 'remote' ? 'Remote' : 'Local'}: {r.reason}</div>}
       </div>
     )
@@ -248,6 +264,12 @@ export default function GpItReportPage() {
           <button className="btn btn-primary" onClick={() => load()} disabled={busy || !url.trim()}>{busy ? 'Loading…' : 'Get failed ITs'}</button>
           <button className="btn" onClick={() => setShowCfg(v => !v)} title="Configuration">⚙ Config</button>
         </div>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 8 }}>
+          <input style={{ ...sel, flex: 1, minWidth: 360 }} placeholder="Parity Regression URL (optional), e.g. http://engsvc-engjen1.headquarters.healthedge.com:8080/job/Payor/.../payer-he-integrations-ora-container/4884"
+            value={regUrl} onChange={e => setRegUrl(e.target.value)} onKeyDown={e => e.key === 'Enter' && loadReg()} />
+          <button className="btn" onClick={() => loadReg()} disabled={!regUrl.trim() && reg == null}>{reg ? '↻ Reload regression' : 'Add regression'}</button>
+          {regErr && <span style={{ color: C.fail, fontSize: 12 }}>{regErr}</span>}
+        </div>
         {showCfg && (
           <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--border)', fontSize: 12 }}>
             <label>Report path<br /><input style={{ ...sel, width: 240 }} value={cfg.report_suffix} onChange={e => setCfg({ ...cfg, report_suffix: e.target.value })} onBlur={() => saveCfg(cfg)} /></label>
@@ -263,13 +285,13 @@ export default function GpItReportPage() {
       {rep && (
         <>
           <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginBottom: 10, flexWrap: 'wrap', fontSize: 13 }}>
-            <span style={{ color: C.fail, fontWeight: 600 }}>{failed.length} failed in Jenkins</span>
+            <span style={{ color: C.fail, fontWeight: 600 }}>{failed.length} failed in GP</span>
             <span style={{ color: C.pass }}>{rep.passed} passed</span>
             <span style={{ color: C.mute }}>{rep.skipped} skipped · {rep.total} total</span>
             <span style={{ flex: 1 }} />
             {(stats.ran > 0 || running) && <span style={{ fontSize: 12 }}>Ran <b>{stats.ran}</b>, Passed <b style={{ color: C.pass }}>{stats.pass}</b>, Failed <b style={{ color: C.fail }}>{stats.fail}</b> on {scope} out of <b>{failed.length}</b>{stats.ms ? ` · ${fmtMs(stats.ms)}` : ''}</span>}
             <select style={sel} value={filter} onChange={e => setFilter(e.target.value)} title={`Filter by the ${scope} run result`}>
-              <option value="all">All ITs</option><option value="passed">Passed on {scope}</option><option value="failed">Failed on {scope}</option>
+              <option value="all">All Failed ITs</option><option value="passed">Passed on {scope}</option><option value="failed">Failed on {scope}</option>
               <option value="same">Failed - same reason</option><option value="diff">Failed - different reason</option><option value="notrun">Not run</option><option value="absent">Absent locally</option>
             </select>
             <select style={sel} value="" onChange={e => e.target.value && exportReport(e.target.value)} title="Export the report">
@@ -280,22 +302,54 @@ export default function GpItReportPage() {
               : <button className="btn btn-primary" disabled={!failed.length} onClick={() => runItems(shown.length ? shown : failed)}>▶ Run {filter === 'all' ? 'all failed' : 'shown'} ({scope})</button>}
           </div>
           <div style={{ display: 'flex', gap: 14, fontSize: 11, marginBottom: 8, flexWrap: 'wrap', color: C.mute }}>
-            <span><b style={{ color: C.pass }}>■</b> passed</span><span><b style={{ color: C.same }}>■</b> failed, same reason as Jenkins</span><span><b style={{ color: C.diff }}>■</b> failed, different reason</span>
+            <span><b style={{ color: C.pass }}>■</b> passed</span><span><b style={{ color: C.same }}>■</b> failed, same reason as GP</span><span><b style={{ color: C.diff }}>■</b> failed, different reason</span>
           </div>
           {!failed.length ? <div className="card">No failed ITs in this build.</div> : (
             <>
+              <div style={{ display: 'flex', gap: 4, marginBottom: 10, borderBottom: '1px solid var(--border)' }}>
+                {[['all', 'All Failed ITs'], ['groups', 'Grouped Failed ITs']].map(([id, label]) => (
+                  <button key={id} onClick={() => setTab(id)} style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '6px 14px', fontSize: 13, color: 'var(--text)',
+                    fontWeight: tab === id ? 700 : 400, borderBottom: tab === id ? '2px solid var(--primary, #58a6ff)' : '2px solid transparent' }}>{label}</button>
+                ))}
+              </div>
               <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
-                <div className="card" style={{ width: 480, flexShrink: 0, maxHeight: '70vh', overflow: 'auto', padding: 0 }}>
+                <div style={{ width: tab === 'all' ? 480 : 560, flexShrink: 0 }}>
+                {tab === 'all' && <div className="card" style={{ maxHeight: '70vh', overflow: 'auto', padding: 0 }}>
                   {shown.length ? shown.map(f => <Row key={key(f)} f={f} />) : <div style={{ padding: 12, color: C.mute }}>No ITs match the filter.</div>}
+                </div>}
+                {tab === 'groups' && <div className="card" style={{ maxHeight: '70vh', overflow: 'auto' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8, flexWrap: 'wrap' }}>
+                    <select style={sel} value={gmode} onChange={e => setGmode(e.target.value)}>
+                      <option value="reason">By GP failure reason</option><option value="outcome">By {scope} execution outcome</option>
+                    </select>
+                    <span style={{ color: C.mute, fontSize: 12 }}>{groups.length} group{groups.length === 1 ? '' : 's'}</span>
+                  </div>
+                  {groups.map(([g, list]) => {
+                    const open = !!openG[g], done = list.filter(f => ['passed', 'same', 'diff'].includes(outcome(f))), ok = done.filter(f => outcome(f) === 'passed').length
+                    return (
+                      <div key={g} style={{ border: '1px solid var(--border)', borderRadius: 8, marginBottom: 8 }}>
+                        <div onClick={() => setOpenG(o => ({ ...o, [g]: !open }))} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '7px 10px', cursor: 'pointer', flexWrap: 'wrap' }}>
+                          <span>{open ? '▾' : '▸'}</span>
+                          <span style={{ flex: '1 1 260px', minWidth: 0, fontSize: 12, fontWeight: 600, wordBreak: 'break-word' }}>{gmode === 'reason' ? `GP: ${g}` : g}</span>
+                          <span style={{ fontSize: 12 }}>{list.length} IT{list.length === 1 ? '' : 's'}</span>
+                          {done.length > 0 && <span style={{ fontSize: 12 }}>Ran {done.length}, <span style={{ color: C.pass }}>Passed {ok}</span>, <span style={{ color: C.fail }}>Failed {done.length - ok}</span></span>}
+                          {sumMs(list) > 0 && <span style={{ fontSize: 12, color: C.mute }}>{fmtMs(sumMs(list))}</span>}
+                          <button className="btn btn-sm" style={{ flexShrink: 0 }} disabled={running} onClick={e => { e.stopPropagation(); runItems(list) }}>▶ Run group ({scope})</button>
+                        </div>
+                        {open && list.map(f => <Row key={key(f)} f={f} />)}
+                      </div>
+                    )
+                  })}
+                </div>}
                 </div>
                 <div className="card" style={{ flex: 1, minWidth: 0 }}>
                   {cur && (
                     <>
                       <div style={{ fontWeight: 600, wordBreak: 'break-all' }}>{cur.cls}</div>
-                      <div className="mono" style={{ fontSize: 12, marginBottom: 6, wordBreak: 'break-all' }}>{cur.name} <span style={{ color: C.fail }}>· Jenkins {cur.status}</span></div>
+                      <div className="mono" style={{ fontSize: 12, marginBottom: 6, wordBreak: 'break-all' }}>{cur.name} <span style={{ color: C.fail }}>· GP {cur.status}</span></div>
                       {running && curKey && curKey !== key(cur) && <div style={{ fontSize: 12, marginBottom: 8 }}>Currently running: <a href="#run" onClick={e => { e.preventDefault(); setSelKey(curKey); setFollow(true) }}>{simple(curKey.split('#')[0])}#{curKey.split('#')[1]}</a> — click to show its terminal</div>}
                       {curRes && curRes.state !== 'queued' && <RunTerminal title={`${scope === 'remote' ? 'Remote' : 'Local'} run — ${simple(cur.cls)}#${cur.name}`} state={curRes.state} ms={curRes.ms} text={termText} onAbort={abort} fname={`${simple(cur.cls)}_${cur.name}_${scope}_log`} />}
-                      <Block title="Jenkins error" text={cur.error} color={C.fail} fname={`${simple(cur.cls)}_${cur.name}_error`} />
+                      <Block title="GP error" text={cur.error} color={C.fail} fname={`${simple(cur.cls)}_${cur.name}_error`} />
                       <Block title="Stack trace" text={cur.stack} color={C.fail} fname={`${simple(cur.cls)}_${cur.name}_stacktrace`} />
                       <Block title="Standard output" text={cur.stdout} fname={`${simple(cur.cls)}_${cur.name}_stdout`} />
                       <Block title="Standard error" text={cur.stderr} color="#e3b341" fname={`${simple(cur.cls)}_${cur.name}_stderr`} />
@@ -303,31 +357,6 @@ export default function GpItReportPage() {
                     </>
                   )}
                 </div>
-              </div>
-              <div className="card" style={{ marginTop: 14 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
-                  <span style={{ fontWeight: 600 }}>Failed IT Groups</span>
-                  <select style={sel} value={gmode} onChange={e => setGmode(e.target.value)}>
-                    <option value="reason">By Jenkins failure reason</option><option value="outcome">By {scope} execution outcome</option>
-                  </select>
-                  <span style={{ color: C.mute, fontSize: 12 }}>{groups.length} group{groups.length === 1 ? '' : 's'}</span>
-                </div>
-                {groups.map(([g, list]) => {
-                  const open = !!openG[g], done = list.filter(f => ['passed', 'same', 'diff'].includes(outcome(f))), ok = done.filter(f => outcome(f) === 'passed').length
-                  return (
-                    <div key={g} style={{ border: '1px solid var(--border)', borderRadius: 8, marginBottom: 8 }}>
-                      <div onClick={() => setOpenG(o => ({ ...o, [g]: !open }))} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '7px 10px', cursor: 'pointer', flexWrap: 'wrap' }}>
-                        <span>{open ? '▾' : '▸'}</span>
-                        <span style={{ flex: '1 1 300px', minWidth: 0, fontSize: 12, fontWeight: 600, wordBreak: 'break-word' }}>{gmode === 'reason' ? `Jenkins: ${g}` : g}</span>
-                        <span style={{ fontSize: 12 }}>{list.length} IT{list.length === 1 ? '' : 's'}</span>
-                        {done.length > 0 && <span style={{ fontSize: 12 }}>Ran {done.length}, <span style={{ color: C.pass }}>Passed {ok}</span>, <span style={{ color: C.fail }}>Failed {done.length - ok}</span></span>}
-                        {sumMs(list) > 0 && <span style={{ fontSize: 12, color: C.mute }}>{fmtMs(sumMs(list))}</span>}
-                        <button className="btn btn-sm" style={{ flexShrink: 0 }} disabled={running} onClick={e => { e.stopPropagation(); runItems(list) }}>▶ Run group ({scope})</button>
-                      </div>
-                      {open && list.map(f => <Row key={key(f)} f={f} />)}
-                    </div>
-                  )
-                })}
               </div>
             </>
           )}
