@@ -39947,6 +39947,93 @@ sys.exit(out.channel.recv_exit_status())
         q = r.json()
         return jsonify({"ok": True, "created": not pr, "pr": {"number": q["number"], "title": q["title"], "body": q.get("body") or "", "html_url": q["html_url"], "base": q["base"]["ref"]}})
 
+    # ── Pull Requests tab: read / edit the description of any PR, optionally drafted by the AI agent ──
+    @app.route("/api/local-app/<app_name>/git-push/pr-get", methods=["GET"])
+    def api_gp_pr_get(app_name):
+        src = _gp_src(app_name)
+        own, rp = _gp_repo(src) if src else ("", "")
+        n = str(request.args.get("number") or "")
+        if not own or not n.isdigit(): return jsonify({"ok": False, "error": "Project source folder / pull request not found"})
+        r, e = _gp_gh("GET", f"/repos/{own}/{rp}/pulls/{n}")
+        if r is None or r.status_code != 200: return jsonify({"ok": False, "error": e or f"GitHub {getattr(r, 'status_code', '')}"})
+        q = r.json()
+        return jsonify({"ok": True, "number": q["number"], "title": q["title"], "body": q.get("body") or "", "html_url": q["html_url"], "state": q["state"], "base": q["base"]["ref"], "head": q["head"]["ref"]})
+
+    @app.route("/api/local-app/<app_name>/git-push/pr-update", methods=["POST"])
+    def api_gp_pr_update(app_name):
+        src = _gp_src(app_name)
+        own, rp = _gp_repo(src) if src else ("", "")
+        b = request.get_json() or {}
+        n = str(b.get("number") or "")
+        if not own or not n.isdigit(): return jsonify({"ok": False, "error": "Project source folder / pull request not found"})
+        title = str(b.get("title") or "").strip()
+        if not title: return jsonify({"ok": False, "error": "Title is required"})
+        r, e = _gp_gh("PATCH", f"/repos/{own}/{rp}/pulls/{n}", json={"title": title, "body": str(b.get("body") or "")})
+        if r is None or r.status_code != 200: return jsonify({"ok": False, "error": e or f"GitHub {r.status_code}: {r.text[:200]}"})
+        return jsonify({"ok": True})
+
+    _PR_AI_FORMAT = """# <JIRA-ID>: <short title>
+
+## Summary
+<What was wrong / why this change is needed, in plain words, with the concrete example from the ticket if there is one. Then what this PR adds.>
+
+## Changes
+
+### `<ClassOrFile>` (fix)
+- <bullet per behaviour change; nested bullets for conditions>
+
+### `<NewTestClass>` (new IT, `<module>`)
+<scenario / setup in a few lines, then a table of tests: | Test | Setup | Expectation |>
+
+## Testing
+- <tests added / run, and what was not run>
+
+## Notes for Reviewers
+- <heuristics, risky spots, config dependencies, naming or title remarks>"""
+
+    @app.route("/api/local-app/<app_name>/git-push/pr-ai", methods=["POST"])
+    def api_gp_pr_ai(app_name):
+        src = _gp_src(app_name)
+        own, rp = _gp_repo(src) if src else ("", "")
+        b = request.get_json() or {}
+        n = str(b.get("number") or "")
+        if not own or not n.isdigit(): return jsonify({"ok": False, "error": "Project source folder / pull request not found"})
+        r, e = _gp_gh("GET", f"/repos/{own}/{rp}/pulls/{n}")
+        if r is None or r.status_code != 200: return jsonify({"ok": False, "error": e or "Could not read the pull request"})
+        q = r.json()
+        fr, _ = _gp_gh("GET", f"/repos/{own}/{rp}/pulls/{n}/files", params={"per_page": 100})
+        diff, total = [], 0
+        for f in (fr.json() if fr is not None and fr.status_code == 200 else []):
+            chunk = f"--- {f.get('filename')} ({f.get('status')}, +{f.get('additions')}/-{f.get('deletions')})\n{f.get('patch') or '(no textual patch)'}\n"
+            if total + len(chunk) > 70000: diff.append(f"--- {f.get('filename')} (diff omitted, too large)\n"); continue
+            diff.append(chunk); total += len(chunk)
+        jm = _jre.search(r"[A-Za-z][A-Za-z0-9]+-\d+", q["head"]["ref"] + " " + q["title"])
+        prompt = (f"Write the description of GitHub pull request #{n} of the {app_name} application ({own}/{rp}, branch {q['head']['ref']} into {q['base']['ref']}).\n"
+                  f"Current title: {q['title']}\nJIRA ticket: {jm.group(0).upper() if jm else '(unknown)'}\n"
+                  f"Current description:\n{q.get('body') or '(empty)'}\n\n"
+                  "Do NOT modify any file and do not run git commands that change anything. Base the text on the diff below (and the code if you need more context).\n"
+                  "Reply with ONLY the markdown for the pull request - first line is the title as `# <JIRA-ID>: <title>`, then the sections in exactly this format "
+                  "(drop a subsection that does not apply, keep the headings and tone):\n\n" + _PR_AI_FORMAT + "\n\nDiff:\n" + "".join(diff))
+        resp = _start_ai_job(f"prdesc/{app_name}/{n}", app_name, prompt, [], "prdesc", f"drafting the description of PR #{n}")
+        return resp
+
+    @app.route("/api/local-app/<app_name>/git-push/pr-ai-result/<jid>", methods=["GET"])
+    def api_gp_pr_ai_result(app_name, jid):
+        job = _job_refresh(jid)
+        if not job: return jsonify({"ok": False, "error": "Job not found"})
+        text = ""
+        try:
+            for ln in _job_paths(jid)[1].read_text(encoding="utf-8", errors="replace").splitlines():
+                try: ev = _jjson.loads(ln)
+                except Exception: continue
+                if isinstance(ev, dict) and ev.get("type") == "result" and ev.get("result"): text = str(ev["result"])
+        except Exception:
+            pass
+        title, body = "", text.strip()
+        lines = body.split("\n")
+        if lines and lines[0].startswith("# "): title = lines[0][2:].strip()
+        return jsonify({"ok": True, "status": job.get("status"), "title": title, "body": body, "full": text.strip()})
+
     # ── Tools > GP IT Report: failed ITs of a GP (Jenkins) build, with local / remote re-run ──
     _GPIT_DIR = Path(__file__).parent.parent.parent / "Tools" / "GPITReportGenerator"
     _GPIT_DEFAULTS = {"report_suffix": "/testReport/api/json", "app": "Payor", "scope": "local", "module": "", "vm_ip": ""}
