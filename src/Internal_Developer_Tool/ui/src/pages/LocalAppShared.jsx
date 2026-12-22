@@ -5600,6 +5600,8 @@ function GpRunModal({ gpApp, featureBranch: initFeature, destBranch: initDest, r
     auto_merge:           false,
     run_sonar:            true,
     run_integration_test: false,
+    auto_retrigger:       false,
+    max_retriggers:       3,
   })
   const [destEdited,       setDestEdited]       = useState(false)
   const [busy,             setBusy]             = useState(false)
@@ -5662,6 +5664,8 @@ function GpRunModal({ gpApp, featureBranch: initFeature, destBranch: initDest, r
           auto_merge:           form.auto_merge ? 'yes' : 'no',
           run_sonar:            form.run_sonar  ? 'yes' : 'no',
           run_integration_test: form.run_integration_test ? 'yes' : 'no',
+          auto_retrigger:       !!form.auto_retrigger && form.run_sonar,
+          max_retriggers:       Math.max(1, parseInt(form.max_retriggers) || 1),
           integ_category:       form.run_integration_test && catOptions.length > 0 ? currentCat : '',
           integ_custom:         form.run_integration_test ? (integSettings.custom_groups || '') : '',
           // only sent when something was deselected; otherwise the category's full list applies
@@ -5728,6 +5732,18 @@ function GpRunModal({ gpApp, featureBranch: initFeature, destBranch: initDest, r
                   color: showIntegSettings ? '#58a6ff' : 'var(--text-muted)', fontSize: 14, lineHeight: 1,
                 }}>⚙</button>
             </div>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, flexWrap: 'wrap', fontSize: 14 }}
+               title="If the Jenkins job fails on the Sonar quality gate: fix the Sonar issues / coverage, push, and trigger GP again">
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+              <input type="checkbox" checked={!!form.auto_retrigger} disabled={!form.run_sonar}
+                onChange={e => setForm(p => ({ ...p, auto_retrigger: e.target.checked }))} style={{ width: 16, height: 16, cursor: 'pointer' }} />
+              Fix and Auto-retrigger GP on Sonar Failure
+            </label>
+            {form.auto_retrigger && form.run_sonar && <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>max retriggers
+              <input type="number" min="1" max="10" value={form.max_retriggers} onChange={e => setForm(p => ({ ...p, max_retriggers: e.target.value }))}
+                style={{ width: 52, margin: '0 4px', fontSize: 12, padding: '2px 4px' }} /></span>}
           </div>
 
           {showIntegSettings && (
