@@ -5356,14 +5356,19 @@ function PrBox({ appName, st, onChanged }) {
 
 function GitPushDialog({ appName, onClose, onDone }) {
   const [st, setSt] = useState(null), [err, setErr] = useState(null), [sel, setSel] = useState({}), [msg, setMsg] = useState('')
-  const [busy, setBusy] = useState(false), [res, setRes] = useState(null), [rev, setRev] = useState(null), [full, setFull] = useState(false)
+  const [busy, setBusy] = useState(false), [res, setRes] = useState(null), [rev, setRev] = useState(null), [full, setFull] = useState(false), [filesBusy, setFilesBusy] = useState(false)
   const load = (keepMsg) => {
     setErr(null)
-    return fetch(`/api/local-app/${appName}/git-push/status`).then(r => r.json()).then(d => {
+    setFilesBusy(true)
+    // the branch / commit-message part is quick; `git status` of the whole repo takes a while, so the dialog opens first and the file list follows
+    fetch(`/api/local-app/${appName}/git-push/status?local=1&files=0`).then(r => r.json()).then(d => {
+      if (d.ok) { setSt(s0 => s0 || { ...d, files: [] }); if (!keepMsg) setMsg(m => m || (d.jira ? `${d.jira}: ` : '')) }
+    }).catch(() => {})
+    return fetch(`/api/local-app/${appName}/git-push/status?local=1`).then(r => r.json()).then(d => {
       if (!d.ok) { setErr(d.error); return }
       setSt(d); setSel(Object.fromEntries(d.files.map(f => [f.path, true])))       // everything that changed is preselected
       if (!keepMsg) setMsg(d.jira ? `${d.jira}: ` : '')
-    }).catch(() => setErr('Could not reach server'))
+    }).catch(() => setErr('Could not reach server')).finally(() => setFilesBusy(false))
   }
   useEffect(() => { load() }, [appName])
   const files = st?.files || []
@@ -5403,7 +5408,7 @@ function GitPushDialog({ appName, onClose, onDone }) {
             <button className="btn btn-sm" style={{ color: '#c62828', borderColor: '#e57373' }} disabled={busy || !picked.length} onClick={() => setRev({ paths: picked, label: `${picked.length} selected file(s)` })}>Revert selected</button>
           </div>
           <div style={{ border: '1px solid var(--border)', borderRadius: 6, maxHeight: full ? '45vh' : 300, overflow: 'auto', fontSize: 12 }}>
-            {files.length === 0 && <div style={{ padding: 14, color: 'var(--text-muted)' }}>No changed or added files.</div>}
+            {files.length === 0 && <div style={{ padding: 14, color: 'var(--text-muted)' }}>{filesBusy ? <><span className="spinner" style={{ width: 12, height: 12, borderWidth: 1.5 }} /> Reading changed files (git status is slow on this repository)…</> : 'No changed or added files.'}</div>}
             {Object.keys(groups).sort().map(dir => {
               const g = groups[dir], all = g.every(f => sel[f.path])
               return (
