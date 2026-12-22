@@ -14165,8 +14165,14 @@ def create_flask_app():
                 comp, pr = (q.get("id") or [""])[0], (q.get("pullRequest") or [""])[0]
                 if not comp or not pr: return finish("stopped", f"GP #{pid} failed; no Sonar analysis found, not treated as a Sonar issue")
                 _auto_gp_upd(eid, state="analysing", pid=pid, log=f"GP #{pid} failed - checking Sonar PR {pr}")
-                g = call("POST", "/api/project-management/sonar-report/generate", json={"component": comp, "pull_request": pr})
-                if not g.get("ok"): return finish("error", "Sonar report failed: " + str(g.get("error")))
+                g = {}
+                for attempt in range(1, 4):         # Sonar / its gateway is flaky: retry the report before giving up
+                    try: g = call("POST", "/api/project-management/sonar-report/generate", json={"component": comp, "pull_request": pr}, timeout=1000)
+                    except Exception as ex: g = {"ok": False, "error": str(ex)}
+                    if g.get("ok") or stopped(): break
+                    _auto_gp_upd(eid, log=f"Sonar report attempt {attempt}/3 failed: {g.get('error')}")
+                    if attempt < 3: _tm.sleep(60)
+                if not g.get("ok"): return finish("error", "Sonar report failed after 3 attempts: " + str(g.get("error")))
                 v = call("GET", "/api/project-management/sonar-report/view/" + g["path"], timeout=120)
                 if not v.get("ok"): return finish("error", "Sonar report unreadable: " + str(v.get("error")))
                 if str(v.get("qg_status", "")).upper() not in ("ERROR", "FAILED", "FAIL"):
@@ -17353,11 +17359,28 @@ def create_flask_app():
 
     # ── SCM / Pull Request endpoints ──────────────────────────────────────────
 
+    _scm_tok_cache = {}
+    _scm_cfg_cache = {}
+    _gh_session_box = {}
+
+    def _gh_session():
+        """One keep-alive session for every GitHub call (a new TLS connection per call cost seconds)."""
+        if "s" not in _gh_session_box:
+            import requests as _rq
+            _gh_session_box["s"] = _rq.Session()
+        return _gh_session_box["s"]
+
     def _scm_read_git_config():
-        """Return list of {app, repo_url} from JR_ROOT/git_config.xlsx."""
+        """Return list of {app, repo_url} from JR_ROOT/git_config.xlsx (cached until the file changes)."""
         cfg_path = JR_ROOT / "git_config.xlsx"
         if not cfg_path.exists():
             return []
+        _mt = cfg_path.stat().st_mtime
+        if _scm_cfg_cache.get("mt") == _mt: return list(_scm_cfg_cache["v"])
+        _scm_cfg_cache["v"] = _scm_read_git_config_raw(cfg_path); _scm_cfg_cache["mt"] = _mt
+        return list(_scm_cfg_cache["v"])
+
+    def _scm_read_git_config_raw(cfg_path):
         import openpyxl as _xl
         wb = _xl.load_workbook(str(cfg_path), data_only=True)
         ws = wb["repos"] if "repos" in wb.sheetnames else wb.active
@@ -17368,21 +17391,28 @@ def create_flask_app():
         return rows
 
     def _scm_github_token():
-        """Read github_token from secrets.xlsx GitHub sheet."""
+        """Read github_token from secrets.xlsx GitHub sheet (cached until the file changes - loading the workbook is slow)."""
         if not SECRETS_FILE.exists():
             return ""
+        mt = SECRETS_FILE.stat().st_mtime
+        hit = _scm_tok_cache.get("t")
+        if hit and hit[0] == mt: return hit[1]
         import openpyxl as _xl
         wb = _xl.load_workbook(str(SECRETS_FILE), data_only=True)
+        tok = ""
         for sheet in ("GitHub", "github"):
-            if sheet in wb.sheetnames:
+            if sheet in wb.sheetnames and not tok:
                 for row in wb[sheet].iter_rows(min_row=2, values_only=True):
                     if row and str(row[0] or "").strip().lower() == "github_token" and row[1]:
-                        return str(row[1]).strip()
-        return ""
+                        tok = str(row[1]).strip(); break
+        _scm_tok_cache["t"] = (mt, tok)
+        return tok
 
     @app.route("/api/scm/repos", methods=["GET"])
     def api_scm_repos():
         return jsonify({"ok": True, "repos": _scm_read_git_config()})
+
+    _scm_pr_cache = {}
 
     @app.route("/api/scm/pull-requests", methods=["GET"])
     def api_scm_pull_requests():
@@ -17411,7 +17441,11 @@ def create_flask_app():
         if branch:
             params["head"] = f"{owner}:{branch}"
         try:
-            resp = _req.get(
+            import time as _tmc
+            _ck = (owner, repo, state, branch)
+            _hit = _scm_pr_cache.get(_ck)
+            if _hit and _tmc.time() - _hit[0] < 20 and not request.args.get("fresh"): return jsonify(_hit[1])
+            resp = _gh_session().get(
                 f"https://api.github.com/repos/{owner}/{repo}/pulls",
                 headers=headers, params=params, timeout=15, verify=False,
             )
@@ -17435,7 +17469,9 @@ def create_flask_app():
                     "reviewers":   [r["login"] for r in pr.get("requested_reviewers", [])],
                     "labels":      [l["name"] for l in pr.get("labels", [])],
                 })
-            return jsonify({"ok": True, "prs": prs, "repo": f"{owner}/{repo}", "total": len(prs)})
+            _out = {"ok": True, "prs": prs, "repo": f"{owner}/{repo}", "total": len(prs)}
+            _scm_pr_cache[_ck] = (_tmc.time(), _out)
+            return jsonify(_out)
         except Exception as e:
             return jsonify({"ok": False, "error": str(e)}), 500
 
@@ -38059,11 +38095,11 @@ sys.exit(out.channel.recv_exit_status())
                  "--pullRequest", pr,
                  "--secrets", str(_secrets_path),
                  "--json"],
-                capture_output=True, text=True, timeout=300,
+                capture_output=True, text=True, timeout=900,
                 creationflags=_cflags,
             )
         except _sp.TimeoutExpired:
-            return jsonify({"ok": False, "error": "Report generation timed out after 5 minutes"})
+            return jsonify({"ok": False, "error": "Report generation timed out after 15 minutes"})
         except Exception as e:
             return jsonify({"ok": False, "error": f"Failed to run generator: {e}"})
 
@@ -38827,21 +38863,25 @@ sys.exit(out.channel.recv_exit_status())
     def _gh_push_call(method, path, **kw):
         """GitHub API call with the credential `git push` itself uses (git credential manager = the account that owns the repo).
         The secrets.xlsx token is a HealthEdge Enterprise Managed User token and is refused (403) for a personal repository."""
-        import requests as _rq, urllib3 as _u3, subprocess as _sp_c
+        import requests as _rq, urllib3 as _u3, subprocess as _sp_c, time as _tmg
         _u3.disable_warnings()
         tok = ""
-        try:
-            r = _sp_c.run(["git", "credential", "fill"], input="protocol=https\nhost=github.com\n\n", capture_output=True, text=True, timeout=30,
-                          creationflags=getattr(_sp_c, "CREATE_NO_WINDOW", 0), env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
-            for ln in (r.stdout or "").splitlines():
-                if ln.startswith("password="): tok = ln[9:].strip()
-        except Exception:
-            pass
+        _c = _scm_tok_cache.get("cred")
+        if _c and _tmg.time() - _c[0] < 600: tok = _c[1]          # `git credential fill` takes seconds: keep the credential for 10 minutes
+        else:
+            try:
+                r = _sp_c.run(["git", "credential", "fill"], input="protocol=https\nhost=github.com\n\n", capture_output=True, text=True, timeout=30,
+                              creationflags=getattr(_sp_c, "CREATE_NO_WINDOW", 0), env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+                for ln in (r.stdout or "").splitlines():
+                    if ln.startswith("password="): tok = ln[9:].strip()
+            except Exception:
+                pass
+            if tok: _scm_tok_cache["cred"] = (_tmg.time(), tok)
         if not tok: tok = _scm_github_token()
         if not tok: return None, "no GitHub credential available (git credential manager / secrets.xlsx)"
         H = {"Authorization": "Bearer " + tok, "Accept": "application/vnd.github+json"}
         try:
-            return _rq.request(method, "https://api.github.com" + path, headers=H, timeout=60, verify=False, **kw), ""
+            return _gh_session().request(method, "https://api.github.com" + path, headers=H, timeout=60, verify=False, **kw), ""
         except Exception as e:
             return None, "%s: %s" % (type(e).__name__, e)
 
@@ -39804,7 +39844,16 @@ sys.exit(out.channel.recv_exit_status())
             if x and not x.startswith("-") and ".." not in x.split("/") and not Path(x).is_absolute(): out.append(x)
         return out
 
+    _gp_repo_cache = {}
+
     def _gp_repo(src):
+        if src not in _gp_repo_cache:
+            v = _gp_repo_raw(src)
+            if not v[0]: return v
+            _gp_repo_cache[src] = v
+        return _gp_repo_cache[src]
+
+    def _gp_repo_raw(src):
         rc, url = _mr_git(src, "remote", "get-url", "origin", timeout=15)
         m = _jre.search(r"github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?\s*$", url.strip()) if rc == 0 else None
         return (m.group(1), m.group(2)) if m else (None, None)
@@ -39834,26 +39883,42 @@ sys.exit(out.channel.recv_exit_status())
     def api_gp_status(app_name):
         src = _gp_src(app_name)
         if not src: return jsonify({"ok": False, "error": "Project source folder not found - set the branch / clone the project first."})
-        rc, cur = _mr_git(src, "rev-parse", "--abbrev-ref", "HEAD", timeout=15)
+        from concurrent.futures import ThreadPoolExecutor as _TPEg
+        _ex = _TPEg(max_workers=6)                       # git is slow on this repo (seconds per command): run the independent calls side by side
+        local_only = request.args.get("local") == "1"    # the Git Push dialog needs no remote / pull-request information
+        want_files = request.args.get("files", "1") != "0"
+        f_cur = _ex.submit(_mr_git, src, "rev-parse", "--abbrev-ref", "HEAD", timeout=15)
+        f_rel = _ex.submit(_mr_release_branch, app_name)
+        f_status = None
+        if want_files:
+            import subprocess as _spq
+            f_status = _ex.submit(lambda: _spq.run(["git", "-C", src, "-c", "core.quotepath=false", "status", "--porcelain=v1", "-z", "-unormal"], capture_output=True, timeout=120,
+                                                   creationflags=getattr(_spq, "CREATE_NO_WINDOW", 0)))
+        rc, cur = f_cur.result()
         cur = cur.strip() if rc == 0 else ""
         branch = (request.args.get("branch") or cur).strip()
         if not _jre.fullmatch(r"[A-Za-z0-9_./@{}+-]+", branch) or branch.startswith("-"): return jsonify({"ok": False, "error": "Invalid branch name"})
-        out = {"ok": True, "current": cur, "branch": branch, "release": _mr_release_branch(app_name)}
+        f_loc = _ex.submit(_mr_git, src, "rev-parse", "--verify", "-q", f"refs/heads/{branch}", timeout=15)
+        f_up = _ex.submit(_mr_git, src, "rev-parse", "--abbrev-ref", "@{u}", timeout=15) if branch == cur else None
+        f_ls = f_own = None
+        if not local_only:
+            f_ls = _ex.submit(_mr_git, src, "ls-remote", "--heads", "origin", branch, timeout=40)
+            f_own = _ex.submit(_gp_repo, src)
+        out = {"ok": True, "current": cur, "branch": branch, "release": f_rel.result()}
         jm = _jre.search(r"[A-Za-z][A-Za-z0-9]+-\d+", branch)
         out["jira"] = jm.group(0).upper() if jm else ""
-        out["local_exists"] = _mr_git(src, "rev-parse", "--verify", "-q", f"refs/heads/{branch}", timeout=15)[0] == 0
-        rc, ls = _mr_git(src, "ls-remote", "--heads", "origin", branch, timeout=40)
-        out["remote_exists"] = rc == 0 and bool(ls.strip())
-        out["remote_checked"] = rc == 0
-        out["has_upstream"] = branch == cur and _mr_git(src, "rev-parse", "--abbrev-ref", "@{u}", timeout=15)[0] == 0
-        own, rp = _gp_repo(src)
-        out["repo"] = f"{own}/{rp}" if own else ""
-        out["pr"], out["pr_error"] = _gp_pr(own, rp, branch) if out["remote_exists"] else (None, "")
+        out["local_exists"] = f_loc.result()[0] == 0
+        out["has_upstream"] = bool(f_up) and f_up.result()[0] == 0
+        if not local_only:
+            rc, ls = f_ls.result()
+            out["remote_exists"] = rc == 0 and bool(ls.strip())
+            out["remote_checked"] = rc == 0
+            own, rp = f_own.result()
+            out["repo"] = f"{own}/{rp}" if own else ""
+            out["pr"], out["pr_error"] = _gp_pr(own, rp, branch) if out["remote_exists"] else (None, "")
         files = []
-        if request.args.get("files", "1") != "0" and branch == cur:
-            import subprocess as _sp
-            _r = _sp.run(["git", "-C", src, "-c", "core.quotepath=false", "status", "--porcelain=v1", "-z", "-uall"], capture_output=True, timeout=120,
-                         creationflags=getattr(_sp, "CREATE_NO_WINDOW", 0))                    # not _mr_git: its strip() would eat the leading space of " M path"
+        if want_files and branch == cur:
+            _r = f_status.result()                                                           # not _mr_git: its strip() would eat the leading space of " M path"
             rc, st = _r.returncode, _r.stdout.decode("utf-8", "replace")
             parts = st.split("\0") if rc == 0 else []
             i = 0
@@ -39935,6 +40000,7 @@ sys.exit(out.channel.recv_exit_status())
         if not src: return jsonify({"ok": False, "error": "Project source folder not found"})
         own, rp = _gp_repo(src)
         if not own: return jsonify({"ok": False, "error": "origin is not a GitHub repository"})
+        _scm_pr_cache.clear()
         pr, e = _gp_pr(own, rp, branch)
         if e: return jsonify({"ok": False, "error": e})
         if pr:
@@ -39968,6 +40034,7 @@ sys.exit(out.channel.recv_exit_status())
         if not own or not n.isdigit(): return jsonify({"ok": False, "error": "Project source folder / pull request not found"})
         title = str(b.get("title") or "").strip()
         if not title: return jsonify({"ok": False, "error": "Title is required"})
+        _scm_pr_cache.clear()
         r, e = _gp_gh("PATCH", f"/repos/{own}/{rp}/pulls/{n}", json={"title": title, "body": str(b.get("body") or "")})
         if r is None or r.status_code != 200: return jsonify({"ok": False, "error": e or f"GitHub {r.status_code}: {r.text[:200]}"})
         return jsonify({"ok": True})
@@ -40850,7 +40917,7 @@ sys.exit(out.channel.recv_exit_status())
         if not tok: return None, "github_token is missing in secrets.xlsx (GitHub sheet)"
         H = {"Authorization": "Bearer " + tok, "Accept": "application/vnd.github+json"}
         try:
-            return _rq.request(method, "https://api.github.com" + path, headers=H, timeout=60, verify=False, **kw), ""
+            return _gh_session().request(method, "https://api.github.com" + path, headers=H, timeout=60, verify=False, **kw), ""
         except Exception as e:
             return None, "%s: %s" % (type(e).__name__, e)
 
