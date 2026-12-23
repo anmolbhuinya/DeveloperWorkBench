@@ -233,6 +233,36 @@ function BranchPanel({ d, itemKey, reload }) {
   const [stale, setStale] = useState(null)         // { branch, files } waiting for "revert & proceed"
   const [err, setErr] = useState('')
   const [rules, setRules] = useState(false)
+  const [relBr, setRelBr] = useState('')            // the application's release branch for the ticket's fix version
+  const [from, setFrom] = useState('default')       // 'default' = master/main, 'release' = the release branch
+  const [publish, setPublish] = useState(true)      // after creating from the release branch: remote branch, empty commit, push, PR, GP run
+  const [gps, setGps] = useState({})              // feature branch -> its first (baseline) GP run
+  const [retrig, setRetrig] = useState({})          // branch -> project id that the retriggered run must exceed
+  const [gpWatch, setGpWatch] = useState(false)    // poll for the GP job link after a publish
+  const retrigRef = useRef({})
+  retrigRef.current = retrig
+  const loadGps = useCallback(() => {
+    const a = (((pv?.ok && pv.rule?.application) || proj?.application) || '').trim(); if (!a) return
+    fetch(`/api/tools/gp-run/projects?app=${encodeURIComponent(a)}`).then(r => r.json()).then(d => {
+      const m = {}
+      ;(d.rows || []).forEach(r => { const b = (r.feature_branch || '').trim(); if (b && (!m[b] || Number(r.project_id) > Number(m[b].project_id))) m[b] = r })
+      Object.entries(retrigRef.current).forEach(([b, prev]) => { if (!m[b] || Number(m[b].project_id) <= prev) m[b] = { project_id: prev, status: 'starting', branch: b } })
+      setGps(m); if ((proj?.branches || []).every(([, v]) => m[v]?.jenkins_url)) setGpWatch(false)
+    }).catch(() => {})
+  }, [pv?.rule?.application, proj?.application, proj?.branches?.length])   // eslint-disable-line
+  useEffect(() => { loadGps() }, [loadGps])
+  useEffect(() => { if (!gpWatch) return; const id = setInterval(loadGps, 15000); return () => clearInterval(id) }, [gpWatch, loadGps])
+  const retriggerGp = async (branch, row) => {
+    if (!window.confirm(`Retrigger the baseline GP for ${branch}? The new run replaces GP #${String(row.job_id || row.project_id).replace(/^#/, '')}.`)) return
+    const a = ((pv?.ok && pv.rule?.application) || proj?.application || '').trim()
+    const d = await fetch(`/api/tools/gp-run/new-run-defaults?env=local&app=${encodeURIComponent(a)}`).then(r => r.json()).then(x => x.values || {}).catch(() => ({}))
+    const r = await api('/api/tools/gp-run/trigger', 'POST', { app: a, feature_branch: branch, dest_branch: row.dest_branch || relBr,
+      auto_merge: d.auto_merge ? 'yes' : 'no', run_sonar: d.run_sonar === false ? 'no' : 'yes', run_integration_test: d.run_integration_test ? 'yes' : 'no',
+      auto_retrigger: !!(d.auto_retrigger && d.run_sonar !== false), auto_retrigger_ut: !!d.auto_retrigger_ut, max_retriggers: d.max_retriggers || 3,
+      integ_category: '', integ_custom: '', integ_groups: '' })
+    if (!r.ok) { setErr(r.error || 'Could not retrigger GP'); return }
+    setRetrig(x => ({ ...x, [branch]: Number(row.project_id) || 0 })); setGps(g => ({ ...g, [branch]: { project_id: row.project_id, status: 'starting' } })); setGpWatch(true)
+  }
   const loadPv = useCallback(() => {
     if (!proj) return
     api(`${SPRINT_API}/project-preview`, 'POST', { jira_id: itemKey, story: proj.story, issue_type: proj.issue_type }).then(r => {
@@ -240,13 +270,18 @@ function BranchPanel({ d, itemKey, reload }) {
     })
   }, [itemKey, proj?.story, proj?.issue_type])
   useEffect(() => { loadPv() }, [loadPv])
+  useEffect(() => {
+    const fv = pv?.ok && pv.fix_versions?.[0], a = ((pv?.ok && pv.rule?.application) || proj?.application || '').toLowerCase()
+    if (!fv || !a) { setRelBr(''); return }
+    api('/api/project-management/sprint/resolve-release-branch', 'POST', { app: a, fix_version: fv }).then(r => { setRelBr(r.ok && r.release_branch ? r.release_branch : '') })
+  }, [pv?.fix_versions?.[0], pv?.rule?.application])   // eslint-disable-line
   if (!proj) return <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 10 }}>No project information for this work item yet.</div>
   const app = (pv?.ok && pv.rule?.application) || proj.application
-  const setup = async (branch, confirm_revert = false) => {
+  const setup = async (branch, confirm_revert = false, opts = null) => {
     setBusy('setup:' + branch); setErr(''); setSteps(null); setStale(null)
-    const r = await api(`${SPRINT_API}/project-setup-branch`, 'POST', { application: app, branch_name: branch, confirm_revert })
+    const r = await api(`${SPRINT_API}/project-setup-branch`, 'POST', { application: app, branch_name: branch, confirm_revert, ...(opts || {}) })
     setBusy('')
-    if (r.stale_files) { setStale({ branch, files: r.changed_files }); setSteps(r.steps || []); return }
+    if (r.stale_files) { setStale({ branch, files: r.changed_files, opts }); setSteps(r.steps || []); return }
     setSteps(r.steps || []); if (!r.ok) setErr(r.error || 'Failed')
     return r
   }
@@ -258,7 +293,9 @@ function BranchPanel({ d, itemKey, reload }) {
     if (!r.ok) { setBusy(''); setErr(r.error); return }
     await reload()
     setBusy('')
-    await setup(name)
+    const rel = from === 'release' && relBr
+    if (rel && publish) setGpWatch(true)
+    await setup(name, false, rel ? { base_branch: relBr, publish, ticket: itemKey, pr_title: `${itemKey}: ${proj.story || name}` } : null)
   }
   const del = async (label, name) => {
     if (!window.confirm(`Delete local branch ${name}?`)) return
@@ -284,6 +321,10 @@ function BranchPanel({ d, itemKey, reload }) {
         <div key={k} style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12, padding: '2px 0', flexWrap: 'wrap' }}>
           <span style={{ width: 64, color: 'var(--text-muted)' }}>{k}</span>
           <button onClick={() => setup(v)} disabled={!!busy} title="Check this branch out in the local application" style={{ background: 'none', border: 'none', color: 'var(--primary)', textDecoration: 'underline dotted', cursor: 'pointer', fontFamily: 'monospace', fontSize: 12, padding: 0 }}>{v}</button>
+          {gps[v] && (gps[v].jenkins_url
+            ? <a href={gps[v].jenkins_url} target="_blank" rel="noreferrer" title={`Baseline GP job - ${gps[v].status || ''}`} style={{ fontSize: 11, padding: '1px 8px', borderRadius: 8, border: '1px solid var(--border)', textDecoration: 'none', whiteSpace: 'nowrap' }}>GP #{String(gps[v].job_id || '').replace(/^#/, '') || gps[v].project_id} · {gps[v].status || 'running'}</a>
+            : <span style={{ fontSize: 11, color: 'var(--text-muted)' }} title="Waiting for the Jenkins job to start">GP {gps[v].status || 'starting'}…</span>)}
+          {gps[v] && gps[v].status !== 'starting' && <button onClick={() => retriggerGp(v, gps[v])} disabled={!!busy} title="Retrigger the baseline GP - the new run replaces this GP job" style={{ background: 'none', border: '1px solid var(--border)', borderRadius: 8, cursor: 'pointer', fontSize: 11, padding: '0 6px' }}>↻ Retrigger GP</button>}
           <button onClick={() => del(k, v)} disabled={!!busy} title="Delete the local branch" style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#999' }}>🗑</button>
         </div>))}
 
@@ -292,13 +333,19 @@ function BranchPanel({ d, itemKey, reload }) {
         <input value={newBranch} onChange={e => setNewBranch(e.target.value)} style={{ ...field, flex: '1 1 380px', maxWidth: 620, fontFamily: 'monospace' }} placeholder={pv?.ok ? '' : 'branch name'} />
         <button className="btn btn-sm btn-primary" disabled={!!busy || !newBranch.trim()} onClick={create}>{busy === 'create' ? 'Creating…' : 'Create branch & check out'}</button>
       </div>
+      {relBr && (
+        <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap', fontSize: 12, marginTop: 6 }}>
+          <label>Create from <select value={from} onChange={e => setFrom(e.target.value)} style={field}><option value="release">{relBr} (release branch)</option><option value="default">master / main</option></select></label>
+          {from === 'release' && <label style={{ display: 'flex', gap: 6, alignItems: 'center', cursor: 'pointer' }} title="Create the remote branch with the same name, make an empty commit, push, open a pull request to the release branch and execute GP">
+            <input type="checkbox" checked={publish} onChange={e => setPublish(e.target.checked)} /> Publish: remote branch → empty commit → push → PR to {relBr} → GP run</label>}
+        </div>)}
       {busy.startsWith('setup') && <div style={{ fontSize: 12, marginTop: 8 }}><span className="spinner" style={{ width: 12, height: 12, borderWidth: 1.5 }} /> Setting up the branch…</div>}
       {err && <div className="alert alert-error" style={{ marginTop: 8, fontSize: 12 }}>{err}</div>}
       {stale && (
         <div style={{ marginTop: 8, fontSize: 12, border: '1px solid #ffcc80', background: 'rgba(230,81,0,0.07)', borderRadius: 6, padding: 8 }}>
           <b style={{ color: '#e65100' }}>⚠ Uncommitted changes in the repository:</b>
           <div style={{ fontFamily: 'monospace', fontSize: 11, maxHeight: 100, overflow: 'auto', margin: '4px 0' }}>{stale.files.map((f, i) => <div key={i}>{f}</div>)}</div>
-          <button className="btn btn-sm btn-primary" onClick={() => setup(stale.branch, true)}>Revert &amp; proceed</button>{' '}<button className="btn btn-sm" onClick={() => setStale(null)}>Abort</button>
+          <button className="btn btn-sm btn-primary" onClick={() => setup(stale.branch, true, stale.opts)}>Revert &amp; proceed</button>{' '}<button className="btn btn-sm" onClick={() => setStale(null)}>Abort</button>
         </div>)}
       {steps && steps.length > 0 && !stale && (
         <div style={{ marginTop: 8 }}>{steps.map((st, i) => (

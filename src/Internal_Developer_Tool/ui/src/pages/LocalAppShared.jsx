@@ -5669,6 +5669,12 @@ function GpRunModal({ gpApp, featureBranch: initFeature, destBranch: initDest, r
     max_retriggers:       3,
   })
   const [destEdited,       setDestEdited]       = useState(false)
+  const [defMsg, setDefMsg] = useState('')
+  useEffect(() => {      // default checked values: one set per environment (Local / Remote) and application
+    if (!gpApp) return
+    fetch(`/api/tools/gp-run/new-run-defaults?env=${'local'}&app=${encodeURIComponent(gpApp)}`).then(r => r.json())
+      .then(d => { if (d.ok) setForm(p => ({ ...p, ...d.values })) }).catch(() => {})
+  }, [])   // eslint-disable-line
   const [busy,             setBusy]             = useState(false)
   const [err,              setErr]              = useState('')
   const [showIntegSettings, setShowIntegSettings] = useState(false)
@@ -5812,6 +5818,10 @@ function GpRunModal({ gpApp, featureBranch: initFeature, destBranch: initDest, r
                 onChange={e => setForm(p => ({ ...p, auto_retrigger_ut: e.target.checked }))} style={{ width: 16, height: 16, cursor: 'pointer' }} />
               Fix and Auto-retrigger GP on UT Failure
             </label>
+            {gpApp && <button type="button" className="btn btn-sm"  onClick={async () => {
+              const r = await fetch('/api/tools/gp-run/new-run-defaults', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ env: 'local', app: gpApp, values: { auto_merge: form.auto_merge, run_sonar: form.run_sonar, run_integration_test: form.run_integration_test, auto_retrigger: form.auto_retrigger, auto_retrigger_ut: form.auto_retrigger_ut, max_retriggers: form.max_retriggers } }) }).then(r => r.json()).catch(() => ({}))
+              setDefMsg(r.ok ? 'Saved as default for ' : 'Could not save')
+            }}>💾 Save as default{defMsg ? ` - ${defMsg}` : ''}</button>}
             {((form.auto_retrigger && form.run_sonar) || form.auto_retrigger_ut) && <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>max retriggers
               <input type="number" min="1" max="10" value={form.max_retriggers} onChange={e => setForm(p => ({ ...p, max_retriggers: e.target.value }))}
                 style={{ width: 52, margin: '0 4px', fontSize: 12, padding: '2px 4px' }} /></span>}

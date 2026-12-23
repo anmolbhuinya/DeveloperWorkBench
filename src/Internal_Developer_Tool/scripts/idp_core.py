@@ -14067,6 +14067,33 @@ def create_flask_app():
         _gp_run_save(meta)
         return meta
 
+    # ── New GP Run: default checked values, one set per environment (local / remote) and application ──
+    _GP_NEWRUN_FILE = GP_ROOT / "newrun_defaults.json"
+    _GP_NEWRUN_BUILTIN = {"auto_merge": False, "run_sonar": True, "run_integration_test": False, "auto_retrigger": False, "auto_retrigger_ut": False, "max_retriggers": 3}
+
+    def _gp_newrun_get(env, app_name):
+        import json as _j
+        d = dict(_GP_NEWRUN_BUILTIN)
+        try: d.update(_j.loads(_GP_NEWRUN_FILE.read_text(encoding="utf-8")).get(f"{env}|{str(app_name).lower()}", {}))
+        except Exception: pass
+        return d
+
+    @app.route("/api/tools/gp-run/new-run-defaults", methods=["GET", "POST"])
+    def api_gp_newrun_defaults():
+        import json as _j
+        b = request.get_json(silent=True) or {}
+        env = str(b.get("env") or request.args.get("env") or "local").lower()
+        env = env if env in ("local", "remote") else "local"
+        app_name = str(b.get("app") or request.args.get("app") or "Payor")
+        if request.method == "POST":
+            try: all_ = _j.loads(_GP_NEWRUN_FILE.read_text(encoding="utf-8"))
+            except Exception: all_ = {}
+            v = b.get("values") or {}
+            all_[f"{env}|{app_name.lower()}"] = {k: (int(v.get(k) or 3) if k == "max_retriggers" else bool(v.get(k))) for k in _GP_NEWRUN_BUILTIN}
+            GP_ROOT.mkdir(parents=True, exist_ok=True)
+            _GP_NEWRUN_FILE.write_text(_j.dumps(all_, indent=1), encoding="utf-8")
+        return jsonify({"ok": True, "env": env, "app": app_name, "values": _gp_newrun_get(env, app_name)})
+
     # ── Auto-retrigger: when a GP run fails on the Sonar quality gate, fix the Sonar issues / coverage, push, and trigger GP again ──
     _AUTO_GP_FILE = GP_ROOT / "auto_gp.json"
     _auto_gp_lock = _threading.RLock()
@@ -36729,6 +36756,8 @@ sys.exit(out.channel.recv_exit_status())
         body        = request.get_json() or {}
         application = str(body.get("application") or "").strip()
         branch_name = str(body.get("branch_name") or "").strip()
+        base_branch = str(body.get("base_branch") or "").strip()          # create the branch from this (release) branch instead of master/main
+        publish     = bool(body.get("publish")) and bool(base_branch)     # then: remote branch, empty commit, push, PR to the base, GP run
         if not application or not branch_name:
             return jsonify({"ok": False, "error": "application and branch_name required"})
 
@@ -36809,7 +36838,8 @@ sys.exit(out.channel.recv_exit_status())
 
         # 4. git checkout master/main
         checked_default = None
-        for db in ("master", "main"):
+        if base_branch: _git("fetch", "origin", base_branch, cwd=clone_dir, timeout=300)
+        for db in ((base_branch,) if base_branch else ("master", "main")):
             ok_co, out_co = _git("checkout", db, cwd=clone_dir, timeout=30)
             if ok_co:
                 steps.append({"label": f"git checkout {db}", "status": "ok",
@@ -36819,7 +36849,7 @@ sys.exit(out.channel.recv_exit_status())
         if not checked_default:
             steps.append({"label": "git checkout master", "status": "error", "detail": out_co})
             return jsonify({"ok": False, "steps": steps,
-                            "error": "Could not checkout master/main"})
+                            "error": f"Could not checkout {base_branch or 'master/main'}"})
 
         # 4. git pull
         ok_pull, out_pull = _git("pull", cwd=clone_dir, timeout=120)
@@ -36853,6 +36883,41 @@ sys.exit(out.channel.recv_exit_status())
                     steps.append({"label": "Branch", "status": "error", "detail": out_cb or "Failed"})
                     return jsonify({"ok": False, "steps": steps,
                                     "error": f"Could not set up branch: {out_cb}"})
+
+        if publish and branch_action == "created_local":
+            import requests as _rq_pub
+            port = int(_IDP_CFG.get("server_port", 5556))
+            ticket = str(body.get("ticket") or "").strip()
+            title = str(body.get("pr_title") or "").strip() or (f"{ticket}: " if ticket else "") + branch_name
+            def fail(label, detail):
+                steps.append({"label": label, "status": "error", "detail": detail})
+                return jsonify({"ok": False, "steps": steps, "branch_action": branch_action, "app_name": display_name, "local_app_path": f"/local-app/{app_slug}",
+                                "error": f"{label} failed: {detail}"})
+            ok_p, out_p = _git("push", "-u", "origin", branch_name, cwd=clone_dir, timeout=300)
+            steps.append({"label": "Create remote branch", "status": "ok" if ok_p else "error", "detail": f"origin/{branch_name}" if ok_p else out_p})
+            if not ok_p: return fail("Create remote branch", out_p)
+            ok_c, out_c = _git("commit", "--allow-empty", "-m", f"{ticket + ': ' if ticket else ''}Initial empty commit", cwd=clone_dir, timeout=60)
+            steps.append({"label": "Empty commit", "status": "ok" if ok_c else "error", "detail": out_c.splitlines()[0] if out_c else "done"})
+            if not ok_c: return fail("Empty commit", out_c)
+            ok_p2, out_p2 = _git("push", "origin", branch_name, cwd=clone_dir, timeout=300)
+            steps.append({"label": "Push to origin", "status": "ok" if ok_p2 else "error", "detail": "pushed" if ok_p2 else out_p2})
+            if not ok_p2: return fail("Push to origin", out_p2)
+            try:
+                pr = _rq_pub.post(f"http://127.0.0.1:{port}/api/local-app/{app_slug}/git-push/pr", json={"branch": branch_name, "base": base_branch, "title": title, "body": f"{ticket}" if ticket else ""}, timeout=120).json()
+            except Exception as ex:
+                pr = {"ok": False, "error": str(ex)}
+            steps.append({"label": f"Pull request to {base_branch}", "status": "ok" if pr.get("ok") else "error", "detail": (pr.get("pr") or {}).get("html_url") or pr.get("error", "")})
+            if not pr.get("ok"): return fail("Pull request", pr.get("error", ""))
+            gd = _gp_newrun_get("local", display_name)
+            gp_body = {"app": display_name, "feature_branch": branch_name, "dest_branch": base_branch,
+                       "auto_merge": "yes" if gd["auto_merge"] else "no", "run_sonar": "yes" if gd["run_sonar"] else "no",
+                       "run_integration_test": "yes" if gd["run_integration_test"] else "no",
+                       "auto_retrigger": bool(gd["auto_retrigger"] and gd["run_sonar"]), "auto_retrigger_ut": bool(gd["auto_retrigger_ut"]), "max_retriggers": gd["max_retriggers"],
+                       "integ_category": "", "integ_custom": "", "integ_groups": ""}
+            try: gp = _rq_pub.post(f"http://127.0.0.1:{port}/api/tools/gp-run/trigger", json=gp_body, timeout=120).json()
+            except Exception as ex: gp = {"ok": False, "error": str(ex)}
+            steps.append({"label": "Execute GP", "status": "ok" if gp.get("ok") else "error", "detail": f"GP run {gp.get('run_id')} started for {branch_name} -> {base_branch}" if gp.get("ok") else gp.get("error", "")})
+            if not gp.get("ok"): return fail("Execute GP", gp.get("error", ""))
 
         return jsonify({
             "ok": True, "steps": steps, "branch_action": branch_action,

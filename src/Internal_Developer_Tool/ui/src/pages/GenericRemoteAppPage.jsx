@@ -385,7 +385,7 @@ export default function GenericRemoteAppPage({
       {resolvedTab === 'it' && <ItTab appName={appName} scope="remote" vmIp={vmIp} />}
 
       {resolvedTab === 'gp_run' && (
-        <GpRunTab app={appName === 'pik' ? 'PIK' : appName.charAt(0).toUpperCase() + appName.slice(1)} branch={branch?.branch} releaseBranch={(branch?.branch === 'master' || branch?.branch === 'main') ? branch.branch : (branch?.release_ver || branch?.branch)} featureBranch={gitBranch || branch?.git_branch || branch?.branch} />
+        <GpRunTab env="remote" app={appName === 'pik' ? 'PIK' : appName.charAt(0).toUpperCase() + appName.slice(1)} branch={branch?.branch} releaseBranch={(branch?.branch === 'master' || branch?.branch === 'main') ? branch.branch : (branch?.release_ver || branch?.branch)} featureBranch={gitBranch || branch?.git_branch || branch?.branch} />
       )}
 
       {!['code', 'app_server', 'database', 'queue', 'api', 'user_interface', 'scm', 'gp_run', 'it'].includes(resolvedTab) && (
