@@ -35923,7 +35923,16 @@ sys.exit(out.channel.recv_exit_status())
             return jsonify({"ok": False, "error": "Sprint file not found"})
         try:
             days, rows = _ds_load(target)
-            return jsonify({"ok": True, "days": days, "rows": rows})
+            pub = {}
+            try:
+                import openpyxl as _x
+                wb = _x.load_workbook(str(target), read_only=True, data_only=True)
+                if "Daily Status Published" in wb.sheetnames:
+                    for v in wb["Daily Status Published"].iter_rows(min_row=2, values_only=True):
+                        if v and v[0] and v[3]: pub["%s|%s|%s" % (v[0], v[1] or "", v[2])] = v[3]
+                wb.close()
+            except Exception: pass
+            return jsonify({"ok": True, "days": days, "rows": rows, "published": pub})
         except Exception as e:
             return jsonify({"ok": False, "error": str(e)})
 
@@ -36044,7 +36053,21 @@ sys.exit(out.channel.recv_exit_status())
                          headers={"Accept": "application/json"}, timeout=20, verify=False)
         except Exception as ex: return jsonify({"ok": False, "error": f"JIRA not reachable: {ex}"})
         if r.status_code not in (200, 201): return jsonify({"ok": False, "error": f"JIRA returned {r.status_code} for {k}"})
-        return jsonify({"ok": True})
+        url = ""
+        try:
+            cid = r.json().get("id"); url = f"{creds['base_url']}/browse/{k}?focusedCommentId={cid}" if cid else f"{creds['base_url']}/browse/{k}"
+            import openpyxl as _x
+            target = _sprint_team_path(str(b.get("file") or "").strip())
+            wb = _x.load_workbook(str(target))
+            ws = wb["Daily Status Published"] if "Daily Status Published" in wb.sheetnames else wb.create_sheet("Daily Status Published")
+            if ws.max_row < 1 or ws.cell(1, 1).value is None:
+                for i, h in enumerate(["Dev/QA", "JIRA ID", "Date", "Comment URL"], 1): ws.cell(1, i).value = h
+            person = str(b.get("person") or "").strip()
+            for rr in range(ws.max_row, 1, -1):
+                if (str(ws.cell(rr, 1).value or ""), str(ws.cell(rr, 2).value or ""), str(ws.cell(rr, 3).value or "")) == (person, k, day): ws.delete_rows(rr)
+            ws.append([person, k, day, url]); wb.save(str(target)); wb.close()
+        except Exception as ex: return jsonify({"ok": True, "url": url, "warn": str(ex)})
+        return jsonify({"ok": True, "url": url})
 
     @app.route("/api/project-management/sprint/open", methods=["POST"])
     def api_tm_sprint_open():

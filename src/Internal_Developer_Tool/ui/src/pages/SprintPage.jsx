@@ -561,7 +561,8 @@ function DailyStatusPanel({ file, jiraUrlFn }) {
   const publish = async (r, day) => {
     if (!window.confirm(`Publish the ${day} status as a comment on ${r.jira}?`)) return
     setBusy(true); setSaveErr(''); setSaveOk('')
-    const d = await post('/publish-jira', { jira: r.jira, date: day, text: r.cells[day] || '' }); setBusy(false)
+    const d = await post('/publish-jira', { jira: r.jira, date: day, text: r.cells[day] || '', person: r.person }); setBusy(false)
+    if (d.ok) load()
     if (d.ok) setSaveOk(`Published to ${r.jira} at ${new Date().toLocaleTimeString()}`); else setSaveErr(d.error || 'Not published')
   }
   const del = async () => {
@@ -644,7 +645,8 @@ function DailyStatusPanel({ file, jiraUrlFn }) {
               </div>
               {!add && prev && <div style={{ marginBottom: 10 }}>
                 <div style={{ fontSize: 11, fontWeight: 700, marginBottom: 3, display: 'flex', alignItems: 'center', gap: 8 }}>Previous working day · {fmt(prev)}
-                  <button className="btn btn-sm" style={{ marginLeft: 'auto' }} disabled={busy || !r.jira || !(r.cells[prev] || '').trim()} title={r.jira ? `Post this status as a comment on ${r.jira}` : 'Add a JIRA ticket to this row first'} onClick={() => publish(r, prev)}>Publish to JIRA</button></div>
+                  <button className="btn btn-sm" style={{ marginLeft: 'auto' }} disabled={busy || !r.jira || !(r.cells[prev] || '').trim()} title={r.jira ? `Post this status as a comment on ${r.jira}` : 'Add a JIRA ticket to this row first'} onClick={() => publish(r, prev)}>Publish to JIRA</button>
+                  {data.published?.[`${r.person}|${r.jira}|${prev}`] && <a href={data.published[`${r.person}|${r.jira}|${prev}`]} target="_blank" rel="noreferrer" style={{ fontWeight: 400 }}>🔗 Published comment</a>}</div>
                 <div style={{ whiteSpace: 'pre-wrap', fontSize: 12, padding: '6px 8px', border: '1px solid var(--border)', borderRadius: 4, background: 'var(--surface2)', minHeight: 60, maxHeight: full ? '30vh' : 200, overflow: 'auto' }}>{r.cells[prev] || <span style={{ color: 'var(--text-muted)' }}>No status entered</span>}</div>
               </div>}
               {!add && <>
