@@ -40258,12 +40258,12 @@ sys.exit(out.channel.recv_exit_status())
                     if cur and st["results"].get(cur, {}).get("state") == "running":
                         r = st["results"][cur]; r["state"] = "aborted"; r["end"] = _tm.time(); r["ms"] = int((r["end"] - r["start"]) * 1000)
                     st["batch"].update(state="aborted", current="", job="", queue=[])
-                _gpit_upd(url, fin); return
+                _gpit_upd(url, fin); _gpit_next(); return
             cur, job = b.get("current"), b.get("job")
             if not cur:
                 q = list(b.get("queue") or [])
                 if not q:
-                    _gpit_upd(url, lambda st: st["batch"].update(state="done", current="", job="")); return
+                    _gpit_upd(url, lambda st: st["batch"].update(state="done", current="", job="")); _gpit_next(); return
                 it = q[0]; rk = f"{scope}|{it['key']}"
                 try:
                     d = call("POST", f"/api/it/{scope}/{appn}/run{vq}", json={"module": it.get("module", ""), "cls": it["cls"].split(".")[-1], "method": it["method"], "auto_module": True})
@@ -40291,6 +40291,47 @@ sys.exit(out.channel.recv_exit_status())
                 st["results"][cur] = r; st["batch"].update(current="", job="")
             _gpit_upd(url, done)
 
+    def _gpit_init(url, scope, app_n, vm_ip, items):
+        import time as _tm
+        def init(st):
+            st["batch"] = {"id": _uuid_mod.uuid4().hex[:8], "state": "running", "scope": scope, "app": app_n or "Payor", "vm_ip": vm_ip,
+                           "queue": items, "total": len(items), "current": "", "job": "", "abort": False, "started": _tm.time()}
+            for i in items: st["results"][f"{scope}|{i['key']}"] = {"state": "queued"}
+        _gpit_upd(url, init); _gpit_ensure(url)
+
+    def _gpit_pend_path(): return _GPIT_DIR / "runs" / "_pending.json"
+    def _gpit_pend_load():
+        import json as _j
+        try: return _j.loads(_gpit_pend_path().read_text(encoding="utf-8"))
+        except Exception: return []
+    def _gpit_pend_save(l):
+        import json as _j
+        _gpit_pend_path().parent.mkdir(parents=True, exist_ok=True)
+        _gpit_pend_path().write_text(_j.dumps(l), encoding="utf-8")
+
+    def _gpit_active():
+        import json as _j
+        out = []
+        for f in (_GPIT_DIR / "runs").glob("*.json"):
+            if f.name.startswith("_"): continue
+            try: g = _j.loads(f.read_text(encoding="utf-8"))
+            except Exception: continue
+            b = g.get("batch") or {}
+            if b.get("state") == "running":
+                rem = len(b.get("queue") or []) + (1 if b.get("current") else 0)
+                out.append({"url": g.get("url"), "scope": b.get("scope"), "app": b.get("app"), "vm_ip": b.get("vm_ip"), "total": b.get("total", 0), "remaining": rem,
+                            "current": (b.get("current") or "").split("|", 1)[-1], "started": b.get("started")})
+        return out
+
+    def _gpit_next():
+        """Start the oldest queued request once nothing is running."""
+        with _gpit_lock:
+            if _gpit_active(): return
+            l = _gpit_pend_load()
+            if not l: return
+            r = l.pop(0); _gpit_pend_save(l)
+        _gpit_init(r["url"], r.get("scope", "local"), r.get("app"), r.get("vm_ip", ""), r.get("items") or [])
+
     def _gpit_ensure(url):
         with _gpit_lock:
             t = _gpit_workers.get(_gpit_base(url))
@@ -40308,11 +40349,30 @@ sys.exit(out.channel.recv_exit_status())
         if (_gpit_load(url).get("batch") or {}).get("state") == "running": return jsonify({"ok": False, "error": "A run is already in progress for this report"})
         scope = "remote" if b.get("scope") == "remote" else "local"
         if scope == "remote" and not str(b.get("vm_ip") or "").strip(): return jsonify({"ok": False, "error": "Select a remote VM in the configuration first."})
-        def init(st):
-            st["batch"] = {"id": _uuid_mod.uuid4().hex[:8], "state": "running", "scope": scope, "app": b.get("app") or "Payor", "vm_ip": str(b.get("vm_ip") or "").strip(),
-                           "queue": items, "total": len(items), "current": "", "job": "", "abort": False, "started": _tm.time()}
-            for i in items: st["results"][f"{scope}|{i['key']}"] = {"state": "queued"}
-        _gpit_upd(url, init); _gpit_ensure(url)
+        vm = str(b.get("vm_ip") or "").strip()
+        with _gpit_lock:
+            others = _gpit_active()
+            if others and not b.get("enqueue"):
+                return jsonify({"ok": False, "conflict": True, "active": others, "pending": _gpit_pend_load(), "error": "Another GP IT Report run is in progress"})
+            if others:
+                l = [p for p in _gpit_pend_load() if p["url"] != url]
+                l.append({"id": _uuid_mod.uuid4().hex[:8], "url": url, "scope": scope, "app": b.get("app") or "Payor", "vm_ip": vm, "items": items, "added": _tm.time()})
+                _gpit_pend_save(l)
+                return jsonify({"ok": True, "queued": True})
+        _gpit_init(url, scope, b.get("app") or "Payor", vm, items)
+        return jsonify({"ok": True})
+
+    @app.route("/api/tools/gp-it-report/active", methods=["GET"])
+    def api_gpit_active():
+        base = _gpit_base(request.args.get("url")) if request.args.get("url") else ""
+        act = _gpit_active()
+        return jsonify({"ok": True, "active": act, "others": [a for a in act if a["url"] != base], "pending": _gpit_pend_load()})
+
+    @app.route("/api/tools/gp-it-report/pending/cancel", methods=["POST"])
+    def api_gpit_pending_cancel():
+        pid = (request.get_json() or {}).get("id")
+        with _gpit_lock:
+            _gpit_pend_save([p for p in _gpit_pend_load() if p.get("id") != pid])
         return jsonify({"ok": True})
 
     @app.route("/api/tools/gp-it-report/state", methods=["GET"])
@@ -40354,11 +40414,28 @@ sys.exit(out.channel.recv_exit_status())
             buf = _io.BytesIO(); wb.save(buf)
             return Response(buf.getvalue(), mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={"Content-Disposition": f"attachment; filename={name}.xlsx"})
         if fmt == "html":
-            colr = {"Passed": "#e8f5e9", "Failed - same reason": "#fff3e0", "Failed - different reason": "#f3e5f5"}
-            trs = "".join(f"<tr style='background:{colr.get(r[-1], '')}'>" + "".join(f"<td>{_html.escape(v)}</td>" for v in r) + "</tr>" for r in rows)
-            doc = (f"<html><head><meta charset='utf-8'><title>GP IT Report</title><style>body{{font-family:Segoe UI,Arial;font-size:13px}}table{{border-collapse:collapse}}"
-                   f"td,th{{border:1px solid #ccc;padding:4px 8px;vertical-align:top}}th{{background:#1f4e78;color:#fff}}</style></head><body><h2>GP IT Report</h2><p>{_html.escape(str(b.get('url') or ''))}</p>"
-                   f"<table><tr>{''.join(f'<th>{c}</th>' for c in cols)}</tr>{trs}</table></body></html>")
+            import json as _jj
+            data = _jj.dumps({"cols": cols, "rows": [dict(zip(cols, [str(r.get(c.lower().replace(" ", "_"), "") or "") for c in cols]), group_reason=str(r.get("group_reason") or ""), group_outcome=str(r.get("group_outcome") or ""), category=str(r.get("category") or "")) for r in (b.get("rows") or [])]}).replace("</", "<\\/")
+            doc = ("<html><head><meta charset='utf-8'><title>GP IT Report</title><style>body{font-family:Segoe UI,Arial;font-size:13px;margin:16px}table{border-collapse:collapse;width:100%}"
+                   "td,th{border:1px solid #ccc;padding:4px 8px;vertical-align:top;word-break:break-word}th{background:#1f4e78;color:#fff;position:sticky;top:0}"
+                   "details{border:1px solid #ccc;border-radius:6px;margin:8px 0;padding:4px 8px}summary{cursor:pointer;font-weight:600}.bar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:10px 0}"
+                   "select,input{padding:4px 6px}.n{color:#666;font-weight:400}</style></head><body><h2>GP IT Report</h2><p>" + _html.escape(str(b.get("url") or "")) + "</p>"
+                   "<div class='bar'><label>View <select id='v'><option value='flat'>All Failed ITs</option><option value='reason'>Grouped by GP failure reason</option><option value='outcome'>Grouped by execution outcome</option><option value='cat'>Grouped by category</option></select></label>"
+                   "<label>Outcome <select id='o'></select></label><label>Category <select id='c'></select></label><input id='q' placeholder='Search class / method / failure' size='36'><span id='cnt' class='n'></span></div><div id='out'></div>"
+                   "<script>const D=" + data + ";const E=s=>String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));"
+                   "const col={'Passed':'#e8f5e9','Failed - same reason':'#fff3e0','Failed - different reason':'#f3e5f5'};"
+                   "const uniq=k=>[...new Set(D.rows.map(r=>r[k]).filter(Boolean))];"
+                   "const fill=(id,l,all)=>{document.getElementById(id).innerHTML='<option value=\"\">'+all+'</option>'+l.map(x=>'<option>'+E(x)+'</option>').join('')};"
+                   "fill('o',uniq('Outcome'),'All');fill('c',uniq('category'),'All');"
+                   "const tbl=l=>'<table><tr>'+D.cols.map(c=>'<th>'+E(c)+'</th>').join('')+'</tr>'+l.map(r=>'<tr style=\"background:'+(col[r.Outcome]||'')+'\">'+D.cols.map(c=>'<td>'+E(r[c]||'')+'</td>').join('')+'</tr>').join('')+'</table>';"
+                   "function draw(){const v=v_.value,o=o_.value,c=c_.value,q=q_.value.toLowerCase();"
+                   "const l=D.rows.filter(r=>(!o||r.Outcome===o)&&(!c||r.category===c)&&(!q||JSON.stringify(r).toLowerCase().includes(q)));"
+                   "document.getElementById('cnt').textContent=l.length+' of '+D.rows.length+' ITs';"
+                   "if(v==='flat'){out.innerHTML=tbl(l);return}"
+                   "const k=v==='reason'?'group_reason':v==='outcome'?'group_outcome':'category',m={};l.forEach(r=>{(m[r[k]||'(none)']=m[r[k]||'(none)']||[]).push(r)});"
+                   "out.innerHTML=Object.entries(m).sort((a,b)=>b[1].length-a[1].length).map(([g,x])=>'<details open><summary>'+E(g)+' <span class=n>('+x.length+' ITs)</span></summary>'+tbl(x)+'</details>').join('')||'No ITs match.'}"
+                   "const v_=document.getElementById('v'),o_=document.getElementById('o'),c_=document.getElementById('c'),q_=document.getElementById('q'),out=document.getElementById('out');"
+                   "[v_,o_,c_].forEach(e=>e.onchange=draw);q_.oninput=draw;draw();</script></body></html>")
             return Response(doc, mimetype="text/html", headers={"Content-Disposition": f"attachment; filename={name}.html"})
         buf = _io.StringIO(); w = _csv.writer(buf); w.writerow(cols); w.writerows(rows)
         return Response("\ufeff" + buf.getvalue(), mimetype="text/csv", headers={"Content-Disposition": f"attachment; filename={name}.csv"})
@@ -40368,6 +40445,7 @@ sys.exit(out.channel.recv_exit_status())
             import json as _jj
             _g = _jj.loads(_gf.read_text(encoding="utf-8"))
             if (_g.get("batch") or {}).get("state") == "running": _gpit_ensure(_g["url"])
+        _gpit_next()
     except Exception:
         pass
 
@@ -40390,6 +40468,34 @@ sys.exit(out.channel.recv_exit_status())
                 err = (c.get("errorDetails") or c.get("errorStackTrace") or "").strip().split("\n")[0][:300]
                 out[f"{c.get('className') or ''}#{c.get('name') or ''}"] = {"status": "failed" if st in ("FAILED", "REGRESSION") else ("skipped" if st == "SKIPPED" else "passed"), "error": err}
         return jsonify({"ok": True, "tests": out})
+
+    # ── GP IT Report > Categorization: failure rules (order = priority) and root-cause catalogue; defaults ship as default_*.json ──
+    def _gpit_doc(name):
+        import json as _j
+        for fn in (f"{name}.json", f"default_{name}.json"):
+            try: return _j.loads((_GPIT_DIR / fn).read_text(encoding="utf-8")), fn.startswith("default_")
+            except Exception: continue
+        return ({"version": "1.0.0", "rules": []} if name == "rules" else {"version": "1.0.0", "rootCauses": []}), True
+
+    @app.route("/api/tools/gp-it-report/categorization", methods=["GET", "POST"])
+    def api_gpit_categorization():
+        import json as _j
+        if request.method == "POST":
+            b = request.get_json() or {}
+            _GPIT_DIR.mkdir(parents=True, exist_ok=True)
+            for name, listkey in (("rules", "rules"), ("catalogue", "rootCauses")):
+                d = b.get(name)
+                if d is None: continue
+                if not isinstance(d, dict) or not isinstance(d.get(listkey), list): return jsonify({"ok": False, "error": f"Invalid {name}: expected an object with a '{listkey}' list"})
+                if name == "rules" and any(not isinstance(r, dict) or not r.get("category") for r in d["rules"]): return jsonify({"ok": False, "error": "Every rule needs a category"})
+                if name == "catalogue" and any(not isinstance(r, dict) or not r.get("id") for r in d["rootCauses"]): return jsonify({"ok": False, "error": "Every root cause needs an id"})
+                (_GPIT_DIR / f"{name}.json").write_text(_j.dumps(d, indent=1), encoding="utf-8")
+            for name in (b.get("reset") or []):
+                if name in ("rules", "catalogue"):
+                    try: (_GPIT_DIR / f"{name}.json").unlink()
+                    except Exception: pass
+        rules, rd = _gpit_doc("rules"); cat, cd = _gpit_doc("catalogue")
+        return jsonify({"ok": True, "rules": rules, "catalogue": cat, "rules_default": rd, "catalogue_default": cd})
 
     @app.route("/api/tools/gp-it-report/status", methods=["GET"])
     def api_gpit_status():
