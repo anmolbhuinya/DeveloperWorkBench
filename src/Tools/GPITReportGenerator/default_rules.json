@@ -1,445 +1,1506 @@
 {
- "version": "1.1.0",
- "comparisonSemantics": "Compare normalized exception type and error message for failed runs; equality is transitive.",
- "rules": [
-  {
-   "id": 1,
-   "regression": "FAIL",
-   "gp": "FAIL",
-   "local": "PASS",
-   "failureComparison": "R=G",
-   "category": "Shared CI Environment Issue / Existing Failure",
-   "potentialRootCauses": [
-    "Shared CI configuration mismatch",
-    "Incorrect database schema",
-    "Stale deployment",
-    "CI-specific test data",
-    "Missing environment variables"
-   ],
-   "recommendedRemediation": [
-    "Compare CI and Local configurations",
-    "Verify deployed artifacts and Git SHA",
-    "Compare database schema, dependencies, and test data",
-    "Investigate shared failure"
-   ],
-   "applicableRootCauseIds": [
-    "RC001",
-    "RC005",
-    "RC006",
-    "RC007",
-    "RC008",
-    "RC011",
-    "RC014",
-    "RC015"
-   ]
+  "version": "2.0.0",
+  "description": "Exhaustive 4-execution IT rules for PASS/FAIL and exact equivalence classes of normalized failure signatures.",
+  "symbols": {
+    "R": "Previous merged Regression",
+    "BG": "Baseline GP",
+    "G": "Current GP",
+    "L": "Local IT"
   },
-  {
-   "id": 2,
-   "regression": "PASS",
-   "gp": "PASS",
-   "local": "FAIL",
-   "failureComparison": "N/A",
-   "category": "Local Environment Issue / Local-Only Failure",
-   "potentialRootCauses": [
-    "Local configuration mismatch",
-    "Uncommitted changes",
-    "Stale compiled classes",
-    "Incorrect database connection",
-    "Docker issues",
-    "Corrupted test data"
-   ],
-   "recommendedRemediation": [
-    "Verify Git state",
-    "Clean and rebuild affected modules",
-    "Compare JDK and Maven versions",
-    "Check Docker, database connections, and local test data"
-   ],
-   "applicableRootCauseIds": [
-    "RC003",
-    "RC005",
-    "RC006",
-    "RC007",
-    "RC008",
-    "RC011",
-    "RC014",
-    "RC015"
-   ]
-  },
-  {
-   "id": 3,
-   "regression": "PASS",
-   "gp": "FAIL",
-   "local": "FAIL",
-   "failureComparison": "G=L",
-   "category": "Potential New Code Regression",
-   "potentialRootCauses": [
-    "New code defect",
-    "Incorrect business logic",
-    "Broken API contract",
-    "SQL changes",
-    "Missing database migration",
-    "Changed test expectations"
-   ],
-   "recommendedRemediation": [
-    "Analyze Git diff",
-    "Inspect failing methods",
-    "Compare SQL and API behavior",
-    "Verify migrations",
-    "Fix code or IT and rerun"
-   ],
-   "applicableRootCauseIds": [
-    "RC001",
-    "RC002",
-    "RC003",
-    "RC006",
-    "RC012",
-    "RC014"
-   ]
-  },
-  {
-   "id": 4,
-   "regression": "FAIL",
-   "gp": "FAIL",
-   "local": "FAIL",
-   "failureComparison": "R=G=L",
-   "category": "Pre-existing Code / IT Issue",
-   "potentialRootCauses": [
-    "Existing application defect",
-    "Incorrect test assertion",
-    "Shared test data issue",
-    "Database schema problem",
-    "Defective dependency",
-    "External service failure"
-   ],
-   "recommendedRemediation": [
-    "Compare historical failures",
-    "Identify common failing operation",
-    "Validate assertions, schema, and dependencies",
-    "Fix underlying defect"
-   ],
-   "applicableRootCauseIds": [
-    "RC001",
-    "RC002",
-    "RC003",
-    "RC004",
-    "RC008",
-    "RC012"
-   ]
-  },
-  {
-   "id": 5,
-   "regression": "FAIL",
-   "gp": "FAIL",
-   "local": "FAIL",
-   "failureComparison": "R!=G=L",
-   "category": "Potential New Regression / Different Baseline Failure",
-   "potentialRootCauses": [
-    "New defect replacing existing failure",
-    "Changed execution path",
-    "Modified exception handling",
-    "Baseline environment issue",
-    "Different database state"
-   ],
-   "recommendedRemediation": [
-    "Investigate matching GP and Local failure",
-    "Compare current code with baseline",
-    "Analyze Regression failure separately",
-    "Check historical runs"
-   ],
-   "applicableRootCauseIds": [
-    "RC001",
-    "RC002",
-    "RC003",
-    "RC007",
-    "RC012",
-    "RC014"
-   ]
-  },
-  {
-   "id": 6,
-   "regression": "FAIL",
-   "gp": "FAIL",
-   "local": "FAIL",
-   "failureComparison": "G!=R=L",
-   "category": "GP-Specific Failure / Existing Issue",
-   "potentialRootCauses": [
-    "GP configuration mismatch",
-    "Stale GP artifacts",
-    "Different database schema",
-    "Missing dependency",
-    "Existing defect reproduced locally"
-   ],
-   "recommendedRemediation": [
-    "Verify GP Git SHA and artifacts",
-    "Compare dependencies and database schemas",
-    "Investigate GP-specific error",
-    "Investigate shared Regression and Local failure"
-   ],
-   "applicableRootCauseIds": [
-    "RC001",
-    "RC005",
-    "RC006",
-    "RC007",
-    "RC008",
-    "RC015"
-   ]
-  },
-  {
-   "id": 7,
-   "regression": "FAIL",
-   "gp": "FAIL",
-   "local": "FAIL",
-   "failureComparison": "L!=R=G",
-   "category": "Local-Specific Failure / Existing CI Issue",
-   "potentialRootCauses": [
-    "Local configuration mismatch",
-    "Stale classes",
-    "Uncommitted changes",
-    "Local database differences",
-    "Docker networking",
-    "Local test data"
-   ],
-   "recommendedRemediation": [
-    "Compare Local with GP code and artifacts",
-    "Verify Docker and Oracle configuration",
-    "Investigate Local error separately",
-    "Rerun after correcting differences"
-   ],
-   "applicableRootCauseIds": [
-    "RC003",
-    "RC005",
-    "RC007",
-    "RC008",
-    "RC014",
-    "RC015"
-   ]
-  },
-  {
-   "id": 8,
-   "regression": "FAIL",
-   "gp": "FAIL",
-   "local": "FAIL",
-   "failureComparison": "ALL_DIFFERENT",
-   "category": "Multiple Independent Failures / Environment Drift",
-   "potentialRootCauses": [
-    "Multiple defects",
-    "Different execution paths",
-    "Inconsistent database states",
-    "Test-order dependencies",
-    "Flaky external services",
-    "Configuration drift"
-   ],
-   "recommendedRemediation": [
-    "Investigate each failure separately",
-    "Compare stack traces and execution stages",
-    "Compare database states and historical runs"
-   ],
-   "applicableRootCauseIds": [
-    "RC001",
-    "RC002",
-    "RC003",
-    "RC004",
-    "RC007",
-    "RC008",
-    "RC009",
-    "RC010",
-    "RC011"
-   ]
-  },
-  {
-   "id": 9,
-   "regression": "FAIL",
-   "gp": "PASS",
-   "local": "PASS",
-   "failureComparison": "N/A",
-   "category": "Potentially Resolved Existing Issue / Regression Environment Issue",
-   "potentialRootCauses": [
-    "Existing defect fixed by current changes",
-    "Modified test expectations",
-    "Different test data",
-    "Dependency changes",
-    "Regression-only environment problem"
-   ],
-   "recommendedRemediation": [
-    "Verify intended fix through Git diff",
-    "Compare assertions and test data",
-    "Reproduce baseline failure",
-    "Confirm equivalent test coverage"
-   ],
-   "applicableRootCauseIds": [
-    "RC002",
-    "RC003",
-    "RC006",
-    "RC007",
-    "RC012",
-    "RC015"
-   ]
-  },
-  {
-   "id": 10,
-   "regression": "FAIL",
-   "gp": "PASS",
-   "local": "FAIL",
-   "failureComparison": "R=L",
-   "category": "Existing Failure Reproduced Locally / GP Environment Difference",
-   "potentialRootCauses": [
-    "Existing defect reproduced locally",
-    "GP uses different test data or configuration",
-    "Inconsistent database state",
-    "GP test setup masks defect"
-   ],
-   "recommendedRemediation": [
-    "Compare GP and Local test inputs",
-    "Compare database records and schemas",
-    "Inspect test setup",
-    "Verify test versions and execution paths"
-   ],
-   "applicableRootCauseIds": [
-    "RC001",
-    "RC002",
-    "RC003",
-    "RC007",
-    "RC012",
-    "RC014"
-   ]
-  },
-  {
-   "id": 11,
-   "regression": "FAIL",
-   "gp": "FAIL",
-   "local": "PASS",
-   "failureComparison": "R!=G",
-   "category": "Independent Regression and GP Failures",
-   "potentialRootCauses": [
-    "Existing Regression defect plus new GP issue",
-    "CI environment differences",
-    "Deployment problems",
-    "Dependency mismatches",
-    "Test data differences"
-   ],
-   "recommendedRemediation": [
-    "Investigate GP failure independently",
-    "Compare GP and Local environments",
-    "Verify artifacts and dependencies",
-    "Track Regression failure separately"
-   ],
-   "applicableRootCauseIds": [
-    "RC002",
-    "RC003",
-    "RC005",
-    "RC006",
-    "RC007",
-    "RC008"
-   ]
-  },
-  {
-   "id": 12,
-   "regression": "FAIL",
-   "gp": "PASS",
-   "local": "FAIL",
-   "failureComparison": "R!=L",
-   "category": "Independent Regression and Local Failures",
-   "potentialRootCauses": [
-    "Existing Regression issue plus unrelated Local failure",
-    "Local configuration mismatch",
-    "Uncommitted code",
-    "Stale artifacts",
-    "Different database state"
-   ],
-   "recommendedRemediation": [
-    "Investigate Local independently",
-    "Compare Local with passing GP",
-    "Verify Git state, dependencies, and database",
-    "Track Regression separately"
-   ],
-   "applicableRootCauseIds": [
-    "RC002",
-    "RC003",
-    "RC005",
-    "RC007",
-    "RC014",
-    "RC015"
-   ]
-  },
-  {
-   "id": 13,
-   "regression": "PASS",
-   "gp": "FAIL",
-   "local": "FAIL",
-   "failureComparison": "G!=L",
-   "category": "Distinct Current Failures / Possible Shared Root Cause",
-   "potentialRootCauses": [
-    "Different GP and Local defects",
-    "Environment-specific failures masking common defect",
-    "Different test data",
-    "Different dependencies or execution paths"
-   ],
-   "recommendedRemediation": [
-    "Compare stack traces and first failing operations",
-    "Verify GP and Local code and dependencies",
-    "Investigate separately before correlating"
-   ],
-   "applicableRootCauseIds": [
-    "RC001",
-    "RC002",
-    "RC003",
-    "RC006",
-    "RC007",
-    "RC014"
-   ]
-  },
-  {
-   "id": 14,
-   "regression": "PASS",
-   "gp": "FAIL",
-   "local": "PASS",
-   "failureComparison": "N/A",
-   "category": "GP Environment Issue / CI-Only Failure",
-   "potentialRootCauses": [
-    "GP configuration issue",
-    "CI-only code path",
-    "Dependency resolution issue",
-    "Database connectivity",
-    "Resource exhaustion",
-    "Test-order dependency",
-    "Intermittent failure"
-   ],
-   "recommendedRemediation": [
-    "Inspect GP logs and execution order",
-    "Compare GP and Local environments",
-    "Verify dependencies and database",
-    "Check historical GP runs"
-   ],
-   "applicableRootCauseIds": [
-    "RC004",
-    "RC006",
-    "RC007",
-    "RC008",
-    "RC009",
-    "RC010",
-    "RC011",
-    "RC014"
-   ]
-  },
-  {
-   "id": 15,
-   "regression": "PASS",
-   "gp": "PASS",
-   "local": "PASS",
-   "failureComparison": "N/A",
-   "category": "No Detected Issue",
-   "potentialRootCauses": [
-    "No observed failure",
-    "Potentially incomplete test coverage",
-    "Weak assertions",
-    "Configuration differences masking defects"
-   ],
-   "recommendedRemediation": [
-    "No immediate remediation",
-    "Verify assertions and test coverage",
-    "Confirm code versions, test data, and environment consistency"
-   ],
-   "applicableRootCauseIds": []
-  }
- ]
+  "matching": "Failure signatures compare normalized exception type and error message. Groups partition only FAIL executions.",
+  "rules": [
+    {
+      "id": "IT4_001",
+      "statuses": {
+        "R": "PASS",
+        "BG": "PASS",
+        "G": "PASS",
+        "L": "PASS"
+      },
+      "failureSignatureGroups": [],
+      "category": "No Detected Issue",
+      "potentialRootCauses": [
+        "No failure observed in executed IT"
+      ],
+      "recommendedRemediation": [
+        "No immediate remediation; verify comparable test coverage"
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_002",
+      "statuses": {
+        "R": "PASS",
+        "BG": "PASS",
+        "G": "PASS",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "L"
+        ]
+      ],
+      "category": "Local-Only Failure",
+      "potentialRootCauses": [
+        "Local configuration or data mismatch",
+        "Uncommitted changes or stale classes"
+      ],
+      "recommendedRemediation": [
+        "Compare Local code and configuration with Current GP",
+        "Inspect Local error and rerun after correction"
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_003",
+      "statuses": {
+        "R": "PASS",
+        "BG": "PASS",
+        "G": "FAIL",
+        "L": "PASS"
+      },
+      "failureSignatureGroups": [
+        [
+          "G"
+        ]
+      ],
+      "category": "Current GP-Only Failure",
+      "potentialRootCauses": [
+        "GP environment or deployment mismatch",
+        "CI-only test behavior"
+      ],
+      "recommendedRemediation": [
+        "Compare Current GP with Baseline GP and Local",
+        "Inspect GP error and artifact SHA"
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_004",
+      "statuses": {
+        "R": "PASS",
+        "BG": "PASS",
+        "G": "FAIL",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "G"
+        ],
+        [
+          "L"
+        ]
+      ],
+      "category": "Potential New Current Failure",
+      "potentialRootCauses": [
+        "Current code or dependency regression",
+        "Shared GP/Local data or configuration issue"
+      ],
+      "recommendedRemediation": [
+        "Compare current commit with baseline",
+        "Inspect GP and Local failures separately if signatures differ",
+        "All failing signatures differ; investigate independently and avoid assuming a shared cause."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_005",
+      "statuses": {
+        "R": "PASS",
+        "BG": "PASS",
+        "G": "FAIL",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "G",
+          "L"
+        ]
+      ],
+      "category": "Potential New Current Failure",
+      "potentialRootCauses": [
+        "Current code or dependency regression",
+        "Shared GP/Local data or configuration issue"
+      ],
+      "recommendedRemediation": [
+        "Compare current commit with baseline",
+        "Inspect GP and Local failures separately if signatures differ",
+        "All failing executions share a signature; prioritize existing/shared causes when baseline fails, otherwise current regression."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_006",
+      "statuses": {
+        "R": "PASS",
+        "BG": "FAIL",
+        "G": "PASS",
+        "L": "PASS"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG"
+        ]
+      ],
+      "category": "Baseline GP-Only Failure",
+      "potentialRootCauses": [
+        "Historical GP infrastructure or data issue",
+        "Intermittent baseline failure"
+      ],
+      "recommendedRemediation": [
+        "Inspect Baseline GP logs and nearby runs"
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_007",
+      "statuses": {
+        "R": "PASS",
+        "BG": "FAIL",
+        "G": "PASS",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG"
+        ],
+        [
+          "L"
+        ]
+      ],
+      "category": "Baseline GP and Local Failures",
+      "potentialRootCauses": [
+        "Different data or configuration",
+        "Existing failure reproduced locally"
+      ],
+      "recommendedRemediation": [
+        "Compare BG and Local signatures",
+        "Check GP baseline and local inputs",
+        "All failing signatures differ; investigate independently and avoid assuming a shared cause."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_008",
+      "statuses": {
+        "R": "PASS",
+        "BG": "FAIL",
+        "G": "PASS",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG",
+          "L"
+        ]
+      ],
+      "category": "Baseline GP and Local Failures",
+      "potentialRootCauses": [
+        "Different data or configuration",
+        "Existing failure reproduced locally"
+      ],
+      "recommendedRemediation": [
+        "Compare BG and Local signatures",
+        "Check GP baseline and local inputs",
+        "All failing executions share a signature; prioritize existing/shared causes when baseline fails, otherwise current regression."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_009",
+      "statuses": {
+        "R": "PASS",
+        "BG": "FAIL",
+        "G": "FAIL",
+        "L": "PASS"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG"
+        ],
+        [
+          "G"
+        ]
+      ],
+      "category": "Shared GP Failure Pattern",
+      "potentialRootCauses": [
+        "Existing GP-specific defect or environment issue",
+        "Current GP-specific regression if failure signatures differ"
+      ],
+      "recommendedRemediation": [
+        "Compare BG and G errors",
+        "Inspect CI artifacts, dependencies and schemas",
+        "All failing signatures differ; investigate independently and avoid assuming a shared cause."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_010",
+      "statuses": {
+        "R": "PASS",
+        "BG": "FAIL",
+        "G": "FAIL",
+        "L": "PASS"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG",
+          "G"
+        ]
+      ],
+      "category": "Shared GP Failure Pattern",
+      "potentialRootCauses": [
+        "Existing GP-specific defect or environment issue",
+        "Current GP-specific regression if failure signatures differ"
+      ],
+      "recommendedRemediation": [
+        "Compare BG and G errors",
+        "Inspect CI artifacts, dependencies and schemas",
+        "All failing executions share a signature; prioritize existing/shared causes when baseline fails, otherwise current regression."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_011",
+      "statuses": {
+        "R": "PASS",
+        "BG": "FAIL",
+        "G": "FAIL",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG"
+        ],
+        [
+          "G"
+        ],
+        [
+          "L"
+        ]
+      ],
+      "category": "GP Baseline and Current Failures with Local",
+      "potentialRootCauses": [
+        "Existing defect or GP issue",
+        "Potential new current failure"
+      ],
+      "recommendedRemediation": [
+        "Compare BG/G/L signatures",
+        "Investigate new signatures before assigning cause",
+        "All failing signatures differ; investigate independently and avoid assuming a shared cause."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_012",
+      "statuses": {
+        "R": "PASS",
+        "BG": "FAIL",
+        "G": "FAIL",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG",
+          "G"
+        ],
+        [
+          "L"
+        ]
+      ],
+      "category": "GP Baseline and Current Failures with Local",
+      "potentialRootCauses": [
+        "Existing defect or GP issue",
+        "Potential new current failure"
+      ],
+      "recommendedRemediation": [
+        "Compare BG/G/L signatures",
+        "Investigate new signatures before assigning cause",
+        "Baseline and Current GP share a signature; investigate pre-existing GP or shared CI causes."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_013",
+      "statuses": {
+        "R": "PASS",
+        "BG": "FAIL",
+        "G": "FAIL",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG",
+          "L"
+        ],
+        [
+          "G"
+        ]
+      ],
+      "category": "GP Baseline and Current Failures with Local",
+      "potentialRootCauses": [
+        "Existing defect or GP issue",
+        "Potential new current failure"
+      ],
+      "recommendedRemediation": [
+        "Compare BG/G/L signatures",
+        "Investigate new signatures before assigning cause",
+        "Some failures share a signature; investigate each signature group independently."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_014",
+      "statuses": {
+        "R": "PASS",
+        "BG": "FAIL",
+        "G": "FAIL",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG"
+        ],
+        [
+          "G",
+          "L"
+        ]
+      ],
+      "category": "GP Baseline and Current Failures with Local",
+      "potentialRootCauses": [
+        "Existing defect or GP issue",
+        "Potential new current failure"
+      ],
+      "recommendedRemediation": [
+        "Compare BG/G/L signatures",
+        "Investigate new signatures before assigning cause",
+        "Current GP and Local share a distinct signature; investigate potential new regression separately from baseline failures."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_015",
+      "statuses": {
+        "R": "PASS",
+        "BG": "FAIL",
+        "G": "FAIL",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG",
+          "G",
+          "L"
+        ]
+      ],
+      "category": "GP Baseline and Current Failures with Local",
+      "potentialRootCauses": [
+        "Existing defect or GP issue",
+        "Potential new current failure"
+      ],
+      "recommendedRemediation": [
+        "Compare BG/G/L signatures",
+        "Investigate new signatures before assigning cause",
+        "All failing executions share a signature; prioritize existing/shared causes when baseline fails, otherwise current regression."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_016",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "PASS",
+        "G": "PASS",
+        "L": "PASS"
+      },
+      "failureSignatureGroups": [
+        [
+          "R"
+        ]
+      ],
+      "category": "Regression-Only Failure",
+      "potentialRootCauses": [
+        "Regression environment issue",
+        "Existing baseline defect or flaky test"
+      ],
+      "recommendedRemediation": [
+        "Inspect Regression logs and baseline test data"
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_017",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "PASS",
+        "G": "PASS",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "L"
+        ],
+        [
+          "R"
+        ]
+      ],
+      "category": "Regression and Local Failures",
+      "potentialRootCauses": [
+        "Existing defect reproduced locally",
+        "Independent Local failure"
+      ],
+      "recommendedRemediation": [
+        "Compare R and L signatures",
+        "Check test data and configuration",
+        "All failing signatures differ; investigate independently and avoid assuming a shared cause."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_018",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "PASS",
+        "G": "PASS",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "L",
+          "R"
+        ]
+      ],
+      "category": "Regression and Local Failures",
+      "potentialRootCauses": [
+        "Existing defect reproduced locally",
+        "Independent Local failure"
+      ],
+      "recommendedRemediation": [
+        "Compare R and L signatures",
+        "Check test data and configuration",
+        "All failing executions share a signature; prioritize existing/shared causes when baseline fails, otherwise current regression."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_019",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "PASS",
+        "G": "FAIL",
+        "L": "PASS"
+      },
+      "failureSignatureGroups": [
+        [
+          "G"
+        ],
+        [
+          "R"
+        ]
+      ],
+      "category": "Regression and Current GP Failures",
+      "potentialRootCauses": [
+        "Existing regression defect and possible current GP issue"
+      ],
+      "recommendedRemediation": [
+        "Compare R and G signatures",
+        "Inspect Current GP vs Baseline GP",
+        "All failing signatures differ; investigate independently and avoid assuming a shared cause."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_020",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "PASS",
+        "G": "FAIL",
+        "L": "PASS"
+      },
+      "failureSignatureGroups": [
+        [
+          "G",
+          "R"
+        ]
+      ],
+      "category": "Regression and Current GP Failures",
+      "potentialRootCauses": [
+        "Existing regression defect and possible current GP issue"
+      ],
+      "recommendedRemediation": [
+        "Compare R and G signatures",
+        "Inspect Current GP vs Baseline GP",
+        "All failing executions share a signature; prioritize existing/shared causes when baseline fails, otherwise current regression."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_021",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "PASS",
+        "G": "FAIL",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "G"
+        ],
+        [
+          "L"
+        ],
+        [
+          "R"
+        ]
+      ],
+      "category": "Regression and Current Failures",
+      "potentialRootCauses": [
+        "Existing baseline defect",
+        "Potential new current regression"
+      ],
+      "recommendedRemediation": [
+        "Compare R/G/L signatures",
+        "Investigate shared current failures",
+        "All failing signatures differ; investigate independently and avoid assuming a shared cause."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_022",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "PASS",
+        "G": "FAIL",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "G",
+          "R"
+        ],
+        [
+          "L"
+        ]
+      ],
+      "category": "Regression and Current Failures",
+      "potentialRootCauses": [
+        "Existing baseline defect",
+        "Potential new current regression"
+      ],
+      "recommendedRemediation": [
+        "Compare R/G/L signatures",
+        "Investigate shared current failures",
+        "Some failures share a signature; investigate each signature group independently."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_023",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "PASS",
+        "G": "FAIL",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "G"
+        ],
+        [
+          "L",
+          "R"
+        ]
+      ],
+      "category": "Regression and Current Failures",
+      "potentialRootCauses": [
+        "Existing baseline defect",
+        "Potential new current regression"
+      ],
+      "recommendedRemediation": [
+        "Compare R/G/L signatures",
+        "Investigate shared current failures",
+        "Some failures share a signature; investigate each signature group independently."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_024",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "PASS",
+        "G": "FAIL",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "G",
+          "L"
+        ],
+        [
+          "R"
+        ]
+      ],
+      "category": "Regression and Current Failures",
+      "potentialRootCauses": [
+        "Existing baseline defect",
+        "Potential new current regression"
+      ],
+      "recommendedRemediation": [
+        "Compare R/G/L signatures",
+        "Investigate shared current failures",
+        "Current GP and Local share a distinct signature; investigate potential new regression separately from baseline failures."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_025",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "PASS",
+        "G": "FAIL",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "G",
+          "L",
+          "R"
+        ]
+      ],
+      "category": "Regression and Current Failures",
+      "potentialRootCauses": [
+        "Existing baseline defect",
+        "Potential new current regression"
+      ],
+      "recommendedRemediation": [
+        "Compare R/G/L signatures",
+        "Investigate shared current failures",
+        "All failing executions share a signature; prioritize existing/shared causes when baseline fails, otherwise current regression."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_026",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "FAIL",
+        "G": "PASS",
+        "L": "PASS"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG"
+        ],
+        [
+          "R"
+        ]
+      ],
+      "category": "Potentially Resolved Baseline Failure",
+      "potentialRootCauses": [
+        "Current code may fix existing defect",
+        "Current environment or test data masks issue"
+      ],
+      "recommendedRemediation": [
+        "Verify Git changes and comparable inputs",
+        "Reproduce baseline failure",
+        "All failing signatures differ; investigate independently and avoid assuming a shared cause."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_027",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "FAIL",
+        "G": "PASS",
+        "L": "PASS"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG",
+          "R"
+        ]
+      ],
+      "category": "Potentially Resolved Baseline Failure",
+      "potentialRootCauses": [
+        "Current code may fix existing defect",
+        "Current environment or test data masks issue"
+      ],
+      "recommendedRemediation": [
+        "Verify Git changes and comparable inputs",
+        "Reproduce baseline failure",
+        "All failing executions share a signature; prioritize existing/shared causes when baseline fails, otherwise current regression."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_028",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "FAIL",
+        "G": "PASS",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG"
+        ],
+        [
+          "L"
+        ],
+        [
+          "R"
+        ]
+      ],
+      "category": "Baseline Failure and Local Failure",
+      "potentialRootCauses": [
+        "Existing defect",
+        "Local-only distinct failure"
+      ],
+      "recommendedRemediation": [
+        "Compare R/BG/L signatures",
+        "Investigate Local difference",
+        "All failing signatures differ; investigate independently and avoid assuming a shared cause."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_029",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "FAIL",
+        "G": "PASS",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG",
+          "R"
+        ],
+        [
+          "L"
+        ]
+      ],
+      "category": "Baseline Failure and Local Failure",
+      "potentialRootCauses": [
+        "Existing defect",
+        "Local-only distinct failure"
+      ],
+      "recommendedRemediation": [
+        "Compare R/BG/L signatures",
+        "Investigate Local difference",
+        "Some failures share a signature; investigate each signature group independently."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_030",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "FAIL",
+        "G": "PASS",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG"
+        ],
+        [
+          "L",
+          "R"
+        ]
+      ],
+      "category": "Baseline Failure and Local Failure",
+      "potentialRootCauses": [
+        "Existing defect",
+        "Local-only distinct failure"
+      ],
+      "recommendedRemediation": [
+        "Compare R/BG/L signatures",
+        "Investigate Local difference",
+        "Some failures share a signature; investigate each signature group independently."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_031",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "FAIL",
+        "G": "PASS",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG",
+          "L"
+        ],
+        [
+          "R"
+        ]
+      ],
+      "category": "Baseline Failure and Local Failure",
+      "potentialRootCauses": [
+        "Existing defect",
+        "Local-only distinct failure"
+      ],
+      "recommendedRemediation": [
+        "Compare R/BG/L signatures",
+        "Investigate Local difference",
+        "Some failures share a signature; investigate each signature group independently."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_032",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "FAIL",
+        "G": "PASS",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG",
+          "L",
+          "R"
+        ]
+      ],
+      "category": "Baseline Failure and Local Failure",
+      "potentialRootCauses": [
+        "Existing defect",
+        "Local-only distinct failure"
+      ],
+      "recommendedRemediation": [
+        "Compare R/BG/L signatures",
+        "Investigate Local difference",
+        "All failing executions share a signature; prioritize existing/shared causes when baseline fails, otherwise current regression."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_033",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "FAIL",
+        "G": "FAIL",
+        "L": "PASS"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG"
+        ],
+        [
+          "G"
+        ],
+        [
+          "R"
+        ]
+      ],
+      "category": "Baseline and Current CI Failures",
+      "potentialRootCauses": [
+        "Existing defect or CI environment issue",
+        "Local test conditions differ"
+      ],
+      "recommendedRemediation": [
+        "Compare R/BG/G signatures",
+        "Compare CI and Local configurations",
+        "All failing signatures differ; investigate independently and avoid assuming a shared cause."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_034",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "FAIL",
+        "G": "FAIL",
+        "L": "PASS"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG",
+          "R"
+        ],
+        [
+          "G"
+        ]
+      ],
+      "category": "Baseline and Current CI Failures",
+      "potentialRootCauses": [
+        "Existing defect or CI environment issue",
+        "Local test conditions differ"
+      ],
+      "recommendedRemediation": [
+        "Compare R/BG/G signatures",
+        "Compare CI and Local configurations",
+        "Some failures share a signature; investigate each signature group independently."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_035",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "FAIL",
+        "G": "FAIL",
+        "L": "PASS"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG"
+        ],
+        [
+          "G",
+          "R"
+        ]
+      ],
+      "category": "Baseline and Current CI Failures",
+      "potentialRootCauses": [
+        "Existing defect or CI environment issue",
+        "Local test conditions differ"
+      ],
+      "recommendedRemediation": [
+        "Compare R/BG/G signatures",
+        "Compare CI and Local configurations",
+        "Some failures share a signature; investigate each signature group independently."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_036",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "FAIL",
+        "G": "FAIL",
+        "L": "PASS"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG",
+          "G"
+        ],
+        [
+          "R"
+        ]
+      ],
+      "category": "Baseline and Current CI Failures",
+      "potentialRootCauses": [
+        "Existing defect or CI environment issue",
+        "Local test conditions differ"
+      ],
+      "recommendedRemediation": [
+        "Compare R/BG/G signatures",
+        "Compare CI and Local configurations",
+        "Baseline and Current GP share a signature; investigate pre-existing GP or shared CI causes."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_037",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "FAIL",
+        "G": "FAIL",
+        "L": "PASS"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG",
+          "G",
+          "R"
+        ]
+      ],
+      "category": "Baseline and Current CI Failures",
+      "potentialRootCauses": [
+        "Existing defect or CI environment issue",
+        "Local test conditions differ"
+      ],
+      "recommendedRemediation": [
+        "Compare R/BG/G signatures",
+        "Compare CI and Local configurations",
+        "All failing executions share a signature; prioritize existing/shared causes when baseline fails, otherwise current regression."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_038",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "FAIL",
+        "G": "FAIL",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG"
+        ],
+        [
+          "G"
+        ],
+        [
+          "L"
+        ],
+        [
+          "R"
+        ]
+      ],
+      "category": "Failures in All Four Executions",
+      "potentialRootCauses": [
+        "Existing defect",
+        "New defect",
+        "Multiple independent failures"
+      ],
+      "recommendedRemediation": [
+        "Group failures by normalized signature",
+        "Investigate each distinct group",
+        "All failing signatures differ; investigate independently and avoid assuming a shared cause."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_039",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "FAIL",
+        "G": "FAIL",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG",
+          "R"
+        ],
+        [
+          "G"
+        ],
+        [
+          "L"
+        ]
+      ],
+      "category": "Failures in All Four Executions",
+      "potentialRootCauses": [
+        "Existing defect",
+        "New defect",
+        "Multiple independent failures"
+      ],
+      "recommendedRemediation": [
+        "Group failures by normalized signature",
+        "Investigate each distinct group",
+        "Some failures share a signature; investigate each signature group independently."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_040",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "FAIL",
+        "G": "FAIL",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG"
+        ],
+        [
+          "G",
+          "R"
+        ],
+        [
+          "L"
+        ]
+      ],
+      "category": "Failures in All Four Executions",
+      "potentialRootCauses": [
+        "Existing defect",
+        "New defect",
+        "Multiple independent failures"
+      ],
+      "recommendedRemediation": [
+        "Group failures by normalized signature",
+        "Investigate each distinct group",
+        "Some failures share a signature; investigate each signature group independently."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_041",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "FAIL",
+        "G": "FAIL",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG"
+        ],
+        [
+          "G"
+        ],
+        [
+          "L",
+          "R"
+        ]
+      ],
+      "category": "Failures in All Four Executions",
+      "potentialRootCauses": [
+        "Existing defect",
+        "New defect",
+        "Multiple independent failures"
+      ],
+      "recommendedRemediation": [
+        "Group failures by normalized signature",
+        "Investigate each distinct group",
+        "Some failures share a signature; investigate each signature group independently."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_042",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "FAIL",
+        "G": "FAIL",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG",
+          "G"
+        ],
+        [
+          "L"
+        ],
+        [
+          "R"
+        ]
+      ],
+      "category": "Failures in All Four Executions",
+      "potentialRootCauses": [
+        "Existing defect",
+        "New defect",
+        "Multiple independent failures"
+      ],
+      "recommendedRemediation": [
+        "Group failures by normalized signature",
+        "Investigate each distinct group",
+        "Baseline and Current GP share a signature; investigate pre-existing GP or shared CI causes."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_043",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "FAIL",
+        "G": "FAIL",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG",
+          "G",
+          "R"
+        ],
+        [
+          "L"
+        ]
+      ],
+      "category": "Failures in All Four Executions",
+      "potentialRootCauses": [
+        "Existing defect",
+        "New defect",
+        "Multiple independent failures"
+      ],
+      "recommendedRemediation": [
+        "Group failures by normalized signature",
+        "Investigate each distinct group",
+        "Baseline and Current GP share a signature; investigate pre-existing GP or shared CI causes."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_044",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "FAIL",
+        "G": "FAIL",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG",
+          "G"
+        ],
+        [
+          "L",
+          "R"
+        ]
+      ],
+      "category": "Failures in All Four Executions",
+      "potentialRootCauses": [
+        "Existing defect",
+        "New defect",
+        "Multiple independent failures"
+      ],
+      "recommendedRemediation": [
+        "Group failures by normalized signature",
+        "Investigate each distinct group",
+        "Baseline and Current GP share a signature; investigate pre-existing GP or shared CI causes."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_045",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "FAIL",
+        "G": "FAIL",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG",
+          "L"
+        ],
+        [
+          "G"
+        ],
+        [
+          "R"
+        ]
+      ],
+      "category": "Failures in All Four Executions",
+      "potentialRootCauses": [
+        "Existing defect",
+        "New defect",
+        "Multiple independent failures"
+      ],
+      "recommendedRemediation": [
+        "Group failures by normalized signature",
+        "Investigate each distinct group",
+        "Some failures share a signature; investigate each signature group independently."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_046",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "FAIL",
+        "G": "FAIL",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG",
+          "L"
+        ],
+        [
+          "G",
+          "R"
+        ]
+      ],
+      "category": "Failures in All Four Executions",
+      "potentialRootCauses": [
+        "Existing defect",
+        "New defect",
+        "Multiple independent failures"
+      ],
+      "recommendedRemediation": [
+        "Group failures by normalized signature",
+        "Investigate each distinct group",
+        "Some failures share a signature; investigate each signature group independently."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_047",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "FAIL",
+        "G": "FAIL",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG",
+          "L",
+          "R"
+        ],
+        [
+          "G"
+        ]
+      ],
+      "category": "Failures in All Four Executions",
+      "potentialRootCauses": [
+        "Existing defect",
+        "New defect",
+        "Multiple independent failures"
+      ],
+      "recommendedRemediation": [
+        "Group failures by normalized signature",
+        "Investigate each distinct group",
+        "Some failures share a signature; investigate each signature group independently."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_048",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "FAIL",
+        "G": "FAIL",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG"
+        ],
+        [
+          "G",
+          "L"
+        ],
+        [
+          "R"
+        ]
+      ],
+      "category": "Failures in All Four Executions",
+      "potentialRootCauses": [
+        "Existing defect",
+        "New defect",
+        "Multiple independent failures"
+      ],
+      "recommendedRemediation": [
+        "Group failures by normalized signature",
+        "Investigate each distinct group",
+        "Current GP and Local share a distinct signature; investigate potential new regression separately from baseline failures."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_049",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "FAIL",
+        "G": "FAIL",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG",
+          "R"
+        ],
+        [
+          "G",
+          "L"
+        ]
+      ],
+      "category": "Failures in All Four Executions",
+      "potentialRootCauses": [
+        "Existing defect",
+        "New defect",
+        "Multiple independent failures"
+      ],
+      "recommendedRemediation": [
+        "Group failures by normalized signature",
+        "Investigate each distinct group",
+        "Current GP and Local share a distinct signature; investigate potential new regression separately from baseline failures."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_050",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "FAIL",
+        "G": "FAIL",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG"
+        ],
+        [
+          "G",
+          "L",
+          "R"
+        ]
+      ],
+      "category": "Failures in All Four Executions",
+      "potentialRootCauses": [
+        "Existing defect",
+        "New defect",
+        "Multiple independent failures"
+      ],
+      "recommendedRemediation": [
+        "Group failures by normalized signature",
+        "Investigate each distinct group",
+        "Some failures share a signature; investigate each signature group independently."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_051",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "FAIL",
+        "G": "FAIL",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG",
+          "G",
+          "L"
+        ],
+        [
+          "R"
+        ]
+      ],
+      "category": "Failures in All Four Executions",
+      "potentialRootCauses": [
+        "Existing defect",
+        "New defect",
+        "Multiple independent failures"
+      ],
+      "recommendedRemediation": [
+        "Group failures by normalized signature",
+        "Investigate each distinct group",
+        "Baseline and Current GP share a signature; investigate pre-existing GP or shared CI causes."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    },
+    {
+      "id": "IT4_052",
+      "statuses": {
+        "R": "FAIL",
+        "BG": "FAIL",
+        "G": "FAIL",
+        "L": "FAIL"
+      },
+      "failureSignatureGroups": [
+        [
+          "BG",
+          "G",
+          "L",
+          "R"
+        ]
+      ],
+      "category": "Failures in All Four Executions",
+      "potentialRootCauses": [
+        "Existing defect",
+        "New defect",
+        "Multiple independent failures"
+      ],
+      "recommendedRemediation": [
+        "Group failures by normalized signature",
+        "Investigate each distinct group",
+        "All failing executions share a signature; prioritize existing/shared causes when baseline fails, otherwise current regression."
+      ],
+      "diagnosisStatus": "POTENTIAL"
+    }
+  ]
 }

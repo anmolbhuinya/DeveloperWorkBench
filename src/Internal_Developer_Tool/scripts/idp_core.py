@@ -40616,7 +40616,7 @@ sys.exit(out.channel.recv_exit_status())
         import io as _io, csv as _csv, html as _html; from flask import Response
         b = request.get_json() or {}
         fmt = str(b.get("format") or "csv").lower()
-        cols = ["Class", "Method", "Module", "GP failure", "Regression", "Local", "Local time", "Local failure", "Remote", "Remote time", "Remote failure", "Outcome"]
+        cols = ["Class", "Method", "Module", "GP failure", "Baseline GP", "Regression", "Local", "Local time", "Local failure", "Remote", "Remote time", "Remote failure", "Outcome", "Category", "Rule", "Likely root causes", "Evidence"]
         rows = [[str(r.get(c.lower().replace(" ", "_"), "") or "") for c in cols] for r in (b.get("rows") or [])]
         name = "gp_it_report"
         if fmt == "xlsx":
@@ -40626,32 +40626,52 @@ sys.exit(out.channel.recv_exit_status())
             ws.append(cols)
             for c in ws[1]: c.font = Font(bold=True, color="FFFFFF"); c.fill = PatternFill("solid", fgColor="1F4E78")
             for r in rows: ws.append(r)
-            for i, w in enumerate([60, 40, 16, 60, 60, 10, 12, 60, 10, 12, 60, 22], 1): ws.column_dimensions[_xl.utils.get_column_letter(i)].width = w
+            for i, w in enumerate([60, 40, 16, 60, 60, 60, 10, 12, 60, 10, 12, 60, 22, 40, 12, 50, 60], 1): ws.column_dimensions[_xl.utils.get_column_letter(i)].width = w
             buf = _io.BytesIO(); wb.save(buf)
             return Response(buf.getvalue(), mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={"Content-Disposition": f"attachment; filename={name}.xlsx"})
         if fmt == "html":
-            import json as _jj
-            data = _jj.dumps({"cols": cols, "rows": [dict(zip(cols, [str(r.get(c.lower().replace(" ", "_"), "") or "") for c in cols]), group_reason=str(r.get("group_reason") or ""), group_outcome=str(r.get("group_outcome") or ""), category=str(r.get("category") or "")) for r in (b.get("rows") or [])]}).replace("</", "<\\/")
-            doc = ("<html><head><meta charset='utf-8'><title>GP IT Report</title><style>body{font-family:Segoe UI,Arial;font-size:13px;margin:16px}table{border-collapse:collapse;width:100%}"
-                   "td,th{border:1px solid #ccc;padding:4px 8px;vertical-align:top;word-break:break-word}th{background:#1f4e78;color:#fff;position:sticky;top:0}"
-                   "details{border:1px solid #ccc;border-radius:6px;margin:8px 0;padding:4px 8px}summary{cursor:pointer;font-weight:600}.bar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:10px 0}"
-                   "select,input{padding:4px 6px}.n{color:#666;font-weight:400}</style></head><body><h2>GP IT Report</h2><p>" + _html.escape(str(b.get("url") or "")) + "</p>"
-                   "<div class='bar'><label>View <select id='v'><option value='flat'>All Failed ITs</option><option value='reason'>Grouped by GP failure reason</option><option value='outcome'>Grouped by execution outcome</option><option value='cat'>Grouped by category</option></select></label>"
-                   "<label>Outcome <select id='o'></select></label><label>Category <select id='c'></select></label><input id='q' placeholder='Search class / method / failure' size='36'><span id='cnt' class='n'></span></div><div id='out'></div>"
-                   "<script>const D=" + data + ";const E=s=>String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));"
-                   "const col={'Passed':'#e8f5e9','Failed - same reason':'#fff3e0','Failed - different reason':'#f3e5f5'};"
-                   "const uniq=k=>[...new Set(D.rows.map(r=>r[k]).filter(Boolean))];"
-                   "const fill=(id,l,all)=>{document.getElementById(id).innerHTML='<option value=\"\">'+all+'</option>'+l.map(x=>'<option>'+E(x)+'</option>').join('')};"
-                   "fill('o',uniq('Outcome'),'All');fill('c',uniq('category'),'All');"
-                   "const tbl=l=>'<table><tr>'+D.cols.map(c=>'<th>'+E(c)+'</th>').join('')+'</tr>'+l.map(r=>'<tr style=\"background:'+(col[r.Outcome]||'')+'\">'+D.cols.map(c=>'<td>'+E(r[c]||'')+'</td>').join('')+'</tr>').join('')+'</table>';"
-                   "function draw(){const v=v_.value,o=o_.value,c=c_.value,q=q_.value.toLowerCase();"
-                   "const l=D.rows.filter(r=>(!o||r.Outcome===o)&&(!c||r.category===c)&&(!q||JSON.stringify(r).toLowerCase().includes(q)));"
-                   "document.getElementById('cnt').textContent=l.length+' of '+D.rows.length+' ITs';"
-                   "if(v==='flat'){out.innerHTML=tbl(l);return}"
-                   "const k=v==='reason'?'group_reason':v==='outcome'?'group_outcome':'category',m={};l.forEach(r=>{(m[r[k]||'(none)']=m[r[k]||'(none)']||[]).push(r)});"
-                   "out.innerHTML=Object.entries(m).sort((a,b)=>b[1].length-a[1].length).map(([g,x])=>'<details open><summary>'+E(g)+' <span class=n>('+x.length+' ITs)</span></summary>'+tbl(x)+'</details>').join('')||'No ITs match.'}"
-                   "const v_=document.getElementById('v'),o_=document.getElementById('o'),c_=document.getElementById('c'),q_=document.getElementById('q'),out=document.getElementById('out');"
-                   "[v_,o_,c_].forEach(e=>e.onchange=draw);q_.oninput=draw;draw();</script></body></html>")
+            import json as _jj, time as _tm
+            keys = [c.lower().replace(" ", "_") for c in cols]
+            data = _jj.dumps({"cols": cols, "keys": keys, "url": str(b.get("url") or ""), "when": _tm.strftime("%Y-%m-%d %H:%M"),
+                              "rows": [{**{k: str(r.get(k, "") or "") for k in keys}, "group_reason": str(r.get("group_reason") or ""), "group_outcome": str(r.get("group_outcome") or "")} for r in (b.get("rows") or [])]}).replace("</", "<\\/")
+            page = """<!doctype html><html><head><meta charset='utf-8'><title>GP IT Report</title><style>
+:root{--bg:#f4f6fa;--card:#fff;--ink:#1f2933;--mute:#6b7785;--line:#e1e6ee;--brand:#1f4e78;--pass:#2e7d32;--same:#ef6c00;--diff:#8e24aa;--fail:#c62828}
+*{box-sizing:border-box}body{margin:0;font-family:Segoe UI,Roboto,Arial,sans-serif;font-size:13px;color:var(--ink);background:var(--bg)}
+header{background:linear-gradient(135deg,#17395a,#2b6ca3);color:#fff;padding:20px 28px}header h1{margin:0 0 4px;font-size:22px}header .sub{opacity:.85;font-size:12px;word-break:break-all}
+main{padding:18px 28px;max-width:1600px;margin:auto}.cards{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+.kpi{background:var(--card);border:1px solid var(--line);border-left:5px solid var(--brand);border-radius:10px;padding:10px 16px;min-width:130px;cursor:pointer}.kpi b{display:block;font-size:22px}.kpi span{color:var(--mute);font-size:11px;text-transform:uppercase;letter-spacing:.04em}
+.kpi.on{outline:2px solid var(--brand)}.bar{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:14px}
+.bar label{display:flex;flex-direction:column;font-size:11px;color:var(--mute);gap:3px}select,input{font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:#fff;color:var(--ink)}input[type=search]{min-width:260px}
+button{font:inherit;padding:6px 12px;border:1px solid var(--line);background:#fff;border-radius:6px;cursor:pointer}button:hover{background:#eef3f9}.cnt{margin-left:auto;color:var(--mute)}
+details{background:var(--card);border:1px solid var(--line);border-radius:10px;margin-bottom:10px;overflow:hidden}summary{cursor:pointer;padding:10px 14px;font-weight:600;display:flex;gap:10px;align-items:center;flex-wrap:wrap}summary:hover{background:#f0f4fa}
+.pill{font-size:11px;font-weight:600;border-radius:10px;padding:1px 9px;background:#e8eef6;color:var(--brand)}.n{color:var(--mute);font-weight:400;font-size:12px}
+table{border-collapse:collapse;width:100%}th{position:sticky;top:0;background:var(--brand);color:#fff;text-align:left;padding:6px 8px;font-size:11px;white-space:nowrap}td{padding:6px 8px;border-top:1px solid var(--line);vertical-align:top;word-break:break-word;max-width:420px}
+tr.Passed td:first-child{border-left:4px solid var(--pass)}tr.same td:first-child{border-left:4px solid var(--same)}tr.diff td:first-child{border-left:4px solid var(--diff)}
+.b{display:inline-block;border-radius:10px;padding:1px 8px;font-size:11px;font-weight:600;white-space:nowrap}.b.pass{background:#e8f5e9;color:var(--pass)}.b.same{background:#fff3e0;color:var(--same)}.b.diff{background:#f3e5f5;color:var(--diff)}.b.mute{background:#eceff3;color:var(--mute)}
+.tbl{overflow:auto;max-height:70vh}.cls{font-weight:600}.m{font-family:Consolas,monospace;font-size:11px;color:var(--mute)}
+</style></head><body><header><h1>GP IT Report</h1><div class='sub' id='sub'></div></header><main><div class='cards' id='cards'></div>
+<div class='bar'><label>View<select id='v'><option value='flat'>All Failed ITs</option><option value='cat'>Categorized (classification engine)</option><option value='reason'>Grouped by GP failure reason</option><option value='outcome'>Grouped by execution outcome</option></select></label>
+<label>Outcome<select id='o'></select></label><label>Category<select id='c'></select></label><label>Module<select id='mo'></select></label><label>Search<input id='q' type='search' placeholder='class, method, failure text'></label>
+<button id='x'>Reset</button><button id='ex'>Expand all</button><button id='co'>Collapse all</button><span class='cnt' id='cnt'></span></div><div id='out'></div></main>
+<script>const D=__DATA__;const E=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const $=id=>document.getElementById(id),rows=D.rows;$('sub').textContent=D.url+'  -  generated '+D.when;
+const cls=o=>o==='Passed'?'pass':o==='Failed - same reason'?'same':o==='Failed - different reason'?'diff':'mute';
+const uniq=k=>[...new Set(rows.map(r=>r[k]).filter(Boolean))].sort();
+const fill=(id,l,all)=>{$(id).innerHTML='<option value="">'+all+'</option>'+l.map(x=>'<option>'+E(x)+'</option>').join('')};
+fill('o',uniq('outcome'),'All outcomes');fill('c',uniq('category'),'All categories');fill('mo',uniq('module'),'All modules');
+const cols=D.cols.map((c,i)=>[c,D.keys[i]]);
+function cell(k,r){const v=r[k];if(k==='outcome')return '<span class="b '+cls(v)+'">'+E(v)+'</span>';if(k==='class')return '<span class="cls">'+E(v.split('.').pop())+'</span><div class="m">'+E(v)+'</div>';return E(v)}
+const tbl=l=>'<div class="tbl"><table><tr>'+cols.map(c=>'<th>'+E(c[0])+'</th>').join('')+'</tr>'+l.map(r=>'<tr class="'+(r.outcome==='Passed'?'Passed':r.outcome==='Failed - same reason'?'same':r.outcome==='Failed - different reason'?'diff':'')+'">'+cols.map(c=>'<td>'+cell(c[1],r)+'</td>').join('')+'</tr>').join('')+'</table></div>';
+function kpis(){const n=k=>rows.filter(r=>r.outcome===k).length;const items=[['All failed ITs',rows.length,''],['Passed',n('Passed'),'Passed'],['Failed - same reason',n('Failed - same reason'),'Failed - same reason'],['Failed - different reason',n('Failed - different reason'),'Failed - different reason'],['Not run',rows.filter(r=>!r.outcome||r.outcome==='Not run').length,'Not run']];
+$('cards').innerHTML=items.map(i=>'<div class="kpi'+($('o').value===i[2]&&i[2]?' on':'')+'" data-o="'+E(i[2])+'"><b>'+i[1]+'</b><span>'+E(i[0])+'</span></div>').join('');document.querySelectorAll('.kpi').forEach(e=>e.onclick=()=>{$('o').value=e.dataset.o;draw()})}
+function draw(){const v=$('v').value,o=$('o').value,c=$('c').value,m=$('mo').value,q=$('q').value.toLowerCase();
+const l=rows.filter(r=>(!o||r.outcome===o)&&(!c||r.category===c)&&(!m||r.module===m)&&(!q||JSON.stringify(r).toLowerCase().includes(q)));
+$('cnt').textContent=l.length+' of '+rows.length+' ITs';kpis();if(v==='flat'){$('out').innerHTML=tbl(l);return}
+const k=v==='reason'?'group_reason':v==='outcome'?'group_outcome':'category',g={};l.forEach(r=>{const x=r[k]||'(none)';(g[x]=g[x]||[]).push(r)});
+$('out').innerHTML=Object.entries(g).sort((a,b)=>b[1].length-a[1].length).map(([n,x])=>{const p=x.filter(r=>r.outcome==='Passed').length;return '<details open><summary>'+E(v==='reason'?'GP: '+n:n)+'<span class="pill">'+x.length+' IT'+(x.length>1?'s':'')+'</span>'+(p?'<span class="b pass">'+p+' passed</span>':'')+'</summary>'+tbl(x)+'</details>'}).join('')||'<div class="n">No ITs match.</div>'}
+['v','o','c','mo'].forEach(i=>$(i).onchange=draw);$('q').oninput=draw;$('x').onclick=()=>{['o','c','mo'].forEach(i=>$(i).value='');$('q').value='';draw()};
+$('ex').onclick=()=>document.querySelectorAll('details').forEach(d=>d.open=true);$('co').onclick=()=>document.querySelectorAll('details').forEach(d=>d.open=false);draw();</script></body></html>"""
+            doc = page.replace("__DATA__", data)
             return Response(doc, mimetype="text/html", headers={"Content-Disposition": f"attachment; filename={name}.html"})
         buf = _io.StringIO(); w = _csv.writer(buf); w.writerow(cols); w.writerows(rows)
         return Response("\ufeff" + buf.getvalue(), mimetype="text/csv", headers={"Content-Disposition": f"attachment; filename={name}.csv"})
@@ -40689,9 +40709,12 @@ sys.exit(out.channel.recv_exit_status())
     def _gpit_doc(name):
         import json as _j
         for fn in (f"{name}.json", f"default_{name}.json"):
-            try: return _j.loads((_GPIT_DIR / fn).read_text(encoding="utf-8")), fn.startswith("default_")
+            try:
+                d = _j.loads((_GPIT_DIR / fn).read_text(encoding="utf-8"))
+                if name == "rules" and not fn.startswith("default_") and any("statuses" not in r for r in d.get("rules", [])): continue   # saved with the old 3-execution format
+                return d, fn.startswith("default_")
             except Exception: continue
-        return ({"version": "1.0.0", "rules": []} if name == "rules" else {"version": "1.0.0", "rootCauses": []}), True
+        return ({"version": "1.0.0", "rules": []} if name == "rules" else {"version": "1.0.0", "evaluationOrder": []} if name == "priority" else {"version": "1.0.0", "rootCauses": []}), True
 
     @app.route("/api/tools/gp-it-report/categorization", methods=["GET", "POST"])
     def api_gpit_categorization():
@@ -40699,7 +40722,7 @@ sys.exit(out.channel.recv_exit_status())
         if request.method == "POST":
             b = request.get_json() or {}
             _GPIT_DIR.mkdir(parents=True, exist_ok=True)
-            for name, listkey in (("rules", "rules"), ("catalogue", "rootCauses")):
+            for name, listkey in (("rules", "rules"), ("catalogue", "rootCauses"), ("priority", "evaluationOrder")):
                 d = b.get(name)
                 if d is None: continue
                 if not isinstance(d, dict) or not isinstance(d.get(listkey), list): return jsonify({"ok": False, "error": f"Invalid {name}: expected an object with a '{listkey}' list"})
@@ -40707,11 +40730,11 @@ sys.exit(out.channel.recv_exit_status())
                 if name == "catalogue" and any(not isinstance(r, dict) or not r.get("id") for r in d["rootCauses"]): return jsonify({"ok": False, "error": "Every root cause needs an id"})
                 (_GPIT_DIR / f"{name}.json").write_text(_j.dumps(d, indent=1), encoding="utf-8")
             for name in (b.get("reset") or []):
-                if name in ("rules", "catalogue"):
+                if name in ("rules", "catalogue", "priority"):
                     try: (_GPIT_DIR / f"{name}.json").unlink()
                     except Exception: pass
-        rules, rd = _gpit_doc("rules"); cat, cd = _gpit_doc("catalogue")
-        return jsonify({"ok": True, "rules": rules, "catalogue": cat, "rules_default": rd, "catalogue_default": cd})
+        rules, rd = _gpit_doc("rules"); cat, cd = _gpit_doc("catalogue"); pri, pd = _gpit_doc("priority")
+        return jsonify({"ok": True, "rules": rules, "catalogue": cat, "priority": pri, "rules_default": rd, "catalogue_default": cd, "priority_default": pd})
 
     @app.route("/api/tools/gp-it-report/status", methods=["GET"])
     def api_gpit_status():

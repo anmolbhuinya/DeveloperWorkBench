@@ -87,6 +87,20 @@ export default function GpItReportPage() {
   const [regUrl, setRegUrl] = useState(localStorage.getItem('gpit.reg') || '')
   const [reg, setReg] = useState(null)       // { 'Class#method': { status, error } } of the regression build
   const [regErr, setRegErr] = useState('')
+  const [bgUrl, setBgUrl] = useState(sp.get('bg') || localStorage.getItem('gpit.bg') || '')
+  const [bg, setBg] = useState(null)       // Baseline GP: { 'Class#method': { status, error } }
+  const [bgErr, setBgErr] = useState('')
+  async function loadBg(u) {
+    const x = (u ?? bgUrl).trim(); setBgErr('')
+    if (!x) { setBg(null); localStorage.removeItem('gpit.bg'); return }
+    localStorage.setItem('gpit.bg', x)
+    try { const d = await (await fetch('/api/tools/gp-it-report/regression', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: x }) })).json(); if (d.ok) setBg(d.tests); else { setBg(null); setBgErr(d.error || 'Failed') } }
+    catch { setBg(null); setBgErr('Could not reach the server.') }
+  }
+  useEffect(() => { if (rep && bgUrl.trim() && !bg) loadBg() }, [rep])   // eslint-disable-line
+  const bgOf = f => bg ? (bg[`${f.cls}#${f.name}`] || null) : undefined
+  const bgLine = f => { if (bg == null) return ''; const r = bgOf(f); return !r ? 'Baseline GP: not in the baseline run' : r.status === 'failed' ? `Baseline GP: ${r.error || 'failed'}` : `Baseline GP: ${r.status}` }
+  const bgTone = f => { const r = bgOf(f); return r && r.status === 'passed' ? C.pass : r && r.status === 'failed' ? '#00897b' : C.mute }
   const [tab, setTab] = useState('all')
   const [catz, setCatz] = useState(null)      // { rules, catalogue, rules_default, catalogue_default }
   const [openC, setOpenC] = useState({})
@@ -244,23 +258,24 @@ export default function GpItReportPage() {
     const rules = catz.rules.rules || [], rcs = catz.catalogue.rootCauses || []
     const by = new Map()
     failed.forEach(f => {
-      const r = R(key(f)), rg = regOf(f)
-      const L = r?.state === 'passed' ? 'PASS' : r?.state === 'failed' ? 'FAIL' : null
-      const Rg = rg === undefined || rg === null ? null : rg.status === 'failed' ? 'FAIL' : rg.status === 'passed' ? 'PASS' : null
-      const ctx = { R: Rg, G: 'FAIL', L, msg: { R: rg?.error || '', G: firstLine(f), L: r?.reason || '' }, text: [f.error, (f.stack || '').slice(0, 3000), r?.reason, rg?.error].join('\n') }
-      const c = classify(ctx, rules, rcs)
-      const k = c.rule ? c.index : 9999
-      if (!by.has(k)) by.set(k, { rule: c.rule, index: k, items: [] })
+      const r = R(key(f)), rg = regOf(f), bgr = bgOf(f)
+      const L = r?.state === 'passed' ? 'PASS' : r?.state === 'failed' ? 'FAIL' : r?.state === 'aborted' ? 'ABORTED' : 'NOT_RUN'
+      const st = x => x === undefined || x === null ? 'UNKNOWN' : x.status === 'failed' ? 'FAIL' : x.status === 'passed' ? 'PASS' : 'UNKNOWN'
+      const ctx = { R: st(rg), BG: st(bgr), G: 'FAIL', L, msg: { R: rg?.error || '', BG: bgr?.error || '', G: firstLine(f), L: r?.reason || '' }, text: [f.error, (f.stack || '').slice(0, 3000), r?.reason, rg?.error, bgr?.error].join('\n') }
+      const c = classify(ctx, rules, rcs, catz.priority)
+      const k = c.inconclusive ? 9998 : c.rule ? c.index : 9999
+      if (!by.has(k)) by.set(k, { rule: c.rule, index: k, inconclusive: c.inconclusive, items: [] })
       by.get(k).items.push({ f, c })
     })
     return [...by.values()].sort((a, b) => a.index - b.index)
-  }, [catz, failed, results, scope, reg])   // eslint-disable-line
+  }, [catz, failed, results, scope, reg, bg])   // eslint-disable-line
 
-  const catOf = useMemo(() => { const m = {}; categorized.forEach(g => g.items.forEach(i => { m[key(i.f)] = g.rule ? g.rule.category : 'Uncategorized' })); return m }, [categorized])
+  const catOf = useMemo(() => { const m = {}; categorized.forEach(g => g.items.forEach(i => { m[key(i.f)] = g.rule ? g.rule.category : g.inconclusive ? 'Inconclusive' : 'Uncategorized'; m[key(i.f) + '|c'] = i.c })); return m }, [categorized])
   const exportRows = () => failed.map(f => {
     const L = results[`local|${key(f)}`], Rm = results[`remote|${key(f)}`]
     const o = outcome(f)
-    return { class: f.cls, method: f.name, module: mods ? mods[f.cls] || '(absent)' : '', gp_failure: `GP: ${firstLine(f)}`, regression: regLine(f),
+    return { class: f.cls, method: f.name, module: mods ? mods[f.cls] || '(absent)' : '', gp_failure: `GP: ${firstLine(f)}`, baseline_gp: bgLine(f), regression: regLine(f), rule: catOf[key(f) + '|c']?.rule?.id || catOf[key(f) + '|c']?.tentative?.rule?.id || '',
+      likely_root_causes: (catOf[key(f) + '|c']?.causes || []).slice(0, 3).map(x => `${x.rc.id} ${x.rc.category}`).join('; '), evidence: (catOf[key(f) + '|c']?.evidence || []).join('; '),
       local: L?.state || '', local_time: fmtMs(L?.ms), local_failure: L?.reason ? `Local: ${L.reason}` : '',
       remote: Rm?.state || '', remote_time: fmtMs(Rm?.ms), remote_failure: Rm?.reason ? `Remote: ${Rm.reason}` : '', outcome: OUT[o][0],
       group_reason: groupKey(f), category: catOf[key(f)] || '', group_outcome: o === 'passed' ? 'Passed' : o === 'same' ? 'Failed - same reason as GP' : o === 'diff' ? 'Failed - different reason' : o === 'absent' ? 'Absent locally' : o === 'aborted' ? 'Aborted' : 'Not run yet' }
@@ -287,6 +302,7 @@ export default function GpItReportPage() {
     return (
       <div style={{ fontSize: 11, lineHeight: 1.35 }}>
         <div style={{ color: '#e57373', wordBreak: 'break-word' }}>GP: {firstLine(f) || '—'}</div>
+        {bgLine(f) && <div style={{ color: bgTone(f), wordBreak: 'break-word' }}>{bgLine(f)}</div>}
         {regLine(f) && <div style={{ color: regTone(f), wordBreak: 'break-word' }}>{regLine(f)}</div>}
         {r && r.state !== 'passed' && r.reason && <div style={{ color: outcome(f) === 'same' ? C.same : C.diff, wordBreak: 'break-word' }}>{scope === 'remote' ? 'Remote' : 'Local'}: {r.reason}</div>}
       </div>
@@ -319,6 +335,12 @@ export default function GpItReportPage() {
             value={url} onChange={e => setUrl(e.target.value)} onKeyDown={e => e.key === 'Enter' && load()} />
           <button className="btn btn-primary" onClick={() => load()} disabled={busy || !url.trim()}>{busy ? 'Loading…' : 'Get failed ITs'}</button>
           <button className="btn" onClick={() => setShowCfg(v => !v)} title="Configuration">⚙ Config</button>
+        </div>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 8 }}>
+          <input style={{ ...sel, flex: 1, minWidth: 360 }} placeholder="Baseline GP URL (optional), e.g. http://10.192.250.16/job/apache/job/payor-end-to-end/1332"
+            value={bgUrl} onChange={e => setBgUrl(e.target.value)} onKeyDown={e => e.key === 'Enter' && loadBg()} />
+          <button className="btn" onClick={() => loadBg()} disabled={!bgUrl.trim() && bg == null}>{bg ? '↻ Reload baseline' : 'Add baseline'}</button>
+          {bgErr && <span style={{ color: C.fail, fontSize: 12 }}>{bgErr}</span>}
         </div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 8 }}>
           <input style={{ ...sel, flex: 1, minWidth: 360 }} placeholder="Parity Regression URL (optional), e.g. http://engsvc-engjen1.headquarters.healthedge.com:8080/job/Payor/.../payer-he-integrations-ora-container/4884"
@@ -406,7 +428,7 @@ export default function GpItReportPage() {
                       ? <button className="btn btn-sm" style={{ color: C.fail, borderColor: C.fail }} onClick={abort}>■ Abort</button>
                       : <button className="btn btn-sm btn-primary" onClick={() => runItems(failed)}>▶ Run all ({scope})</button>}
                   </div>
-                  <div style={{ fontSize: 12, color: C.mute, marginBottom: 8 }}>Ordered by rule priority (⚙ to change). An IT moves to its new category once it has been run. Rules use GP, Regression{reg ? '' : ' (add a regression URL)'} and the {scope} run result{categorized.some(g => g.items.some(i => i.c.provisional)) ? ' - ITs not yet run / without regression data are provisional.' : '.'}</div>
+                  <div style={{ fontSize: 12, color: C.mute, marginBottom: 8 }}>Ordered by rule priority (⚙ to change). An IT moves to its new category once it has been run. Rules use GP, Baseline GP{bg ? '' : ' (add a baseline URL)'}, Regression{reg ? '' : ' (add a regression URL)'} and the {scope} run result{categorized.some(g => g.items.some(i => i.c.provisional)) ? ' - where a result is not available (no URL / not run) the best matching rule is shown.' : '.'}</div>
                   {categorized.map(g => {
                     const gid = String(g.index), open = openC[gid] !== false
                     const oc = g.items.map(i => outcome(i.f)), nRun = oc.filter(o => o === 'running').length, nPend = oc.filter(o => o === 'queued' || o === 'running').length, nDone = oc.filter(o => ['passed', 'same', 'diff'].includes(o)).length
@@ -414,8 +436,8 @@ export default function GpItReportPage() {
                       <div key={gid} style={{ border: nRun ? '2px solid #ff9800' : '1px solid var(--border)', background: nRun ? 'rgba(255,152,0,0.10)' : undefined, borderRadius: 8, marginBottom: 8 }}>
                         <div onClick={() => setOpenC(o => ({ ...o, [gid]: !open }))} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '7px 10px', cursor: 'pointer', flexWrap: 'wrap' }}>
                           <span>{open ? '▾' : '▸'}</span>
-                          <span style={{ fontSize: 11, fontWeight: 700, minWidth: 26, textAlign: 'center', borderRadius: 10, border: '1px solid var(--border)' }}>{g.rule ? g.index + 1 : '?'}</span>
-                          <span style={{ flex: '1 1 240px', minWidth: 0, fontSize: 12, fontWeight: 600, wordBreak: 'break-word' }}>{g.rule ? g.rule.category : 'Uncategorized (no rule matches)'}</span>
+                          <span style={{ fontSize: 11, fontWeight: 700, minWidth: 26, textAlign: 'center', borderRadius: 10, border: '1px solid var(--border)' }}>{g.rule ? g.index + 1 : g.inconclusive ? '⋯' : '?'}</span>
+                          <span style={{ flex: '1 1 240px', minWidth: 0, fontSize: 12, fontWeight: 600, wordBreak: 'break-word' }}>{g.rule ? g.rule.category : g.inconclusive ? 'Inconclusive - not every execution has a PASS/FAIL result yet' : 'Uncategorized (no rule matches)'}</span>
                           <span style={{ fontSize: 12 }}>{g.items.length} IT{g.items.length === 1 ? '' : 's'}</span>
                           {nRun > 0 && <span style={{ fontSize: 12, color: '#ff9800', fontWeight: 600 }}>⏳ running</span>}
                           {(nPend > 0 || nDone > 0) && <span style={{ fontSize: 12, color: nPend ? '#ff9800' : C.mute }}>{nPend > 0 ? `${nPend} pending` : 'none pending'}{nDone > 0 ? ` · ${nDone} executed` : ''}</span>}
@@ -429,8 +451,9 @@ export default function GpItReportPage() {
                           <div key={key(f)}>
                             <Row f={f} />
                             <div style={{ padding: '0 12px 6px 14px', fontSize: 11 }}>
-                              {c.provisional && <span style={{ color: '#ff9800' }}>provisional - </span>}
-                              {c.causes.length ? <>Likely: {c.causes.slice(0, 3).map(x => <span key={x.rc.id} title={`Matched: ${x.pats.join(', ')}\n${(x.rc.remediation || []).join('\n')}`} style={{ marginRight: 8, color: '#7e57c2' }}>{x.rc.id} {x.rc.category}</span>)}</> : <span style={{ color: C.mute }}>no root cause pattern matched - needs investigation</span>}
+                              {c.provisional && <div style={{ color: '#ff9800' }}>{c.inconclusive ? 'INCONCLUSIVE' : 'Best match'} ({c.rule?.id || 'no rule'}) - not available: {c.reason}</div>}
+                              {c.evidence.length > 0 && <div style={{ color: C.mute }}>{c.evidence.join(' · ')}</div>}
+                              {c.causes.length ? <>Likely: {c.causes.slice(0, 3).map(x => <span key={x.rc.id} title={`Matched: ${x.pats.join(', ')}\n${(x.rc.remediation || []).join('\n')}`} style={{ marginRight: 8, color: '#7e57c2' }}>{x.rc.id} {x.rc.category}</span>)}</> : <span style={{ color: C.mute }}>{c.unknown ? 'unknown - insufficient evidence' : 'no root cause pattern matched - needs investigation'}</span>}
                             </div>
                           </div>
                         ))}
