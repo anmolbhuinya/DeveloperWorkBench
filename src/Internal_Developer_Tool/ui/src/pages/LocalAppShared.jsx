@@ -5665,6 +5665,7 @@ function GpRunModal({ gpApp, featureBranch: initFeature, destBranch: initDest, r
     run_sonar:            true,
     run_integration_test: false,
     auto_retrigger:       false,
+    auto_retrigger_ut:    false,
     max_retriggers:       3,
   })
   const [destEdited,       setDestEdited]       = useState(false)
@@ -5729,6 +5730,7 @@ function GpRunModal({ gpApp, featureBranch: initFeature, destBranch: initDest, r
           run_sonar:            form.run_sonar  ? 'yes' : 'no',
           run_integration_test: form.run_integration_test ? 'yes' : 'no',
           auto_retrigger:       !!form.auto_retrigger && form.run_sonar,
+          auto_retrigger_ut:    !!form.auto_retrigger_ut,
           max_retriggers:       Math.max(1, parseInt(form.max_retriggers) || 1),
           integ_category:       form.run_integration_test && catOptions.length > 0 ? currentCat : '',
           integ_custom:         form.run_integration_test ? (integSettings.custom_groups || '') : '',
@@ -5805,7 +5807,12 @@ function GpRunModal({ gpApp, featureBranch: initFeature, destBranch: initDest, r
                 onChange={e => setForm(p => ({ ...p, auto_retrigger: e.target.checked }))} style={{ width: 16, height: 16, cursor: 'pointer' }} />
               Fix and Auto-retrigger GP on Sonar Failure
             </label>
-            {form.auto_retrigger && form.run_sonar && <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>max retriggers
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }} title="If the Jenkins job fails on the UT build (UTs BUILD FAILURE): fix the failed UTs with AI, push with '<ticket>: UTs fixed', and trigger GP again">
+              <input type="checkbox" checked={!!form.auto_retrigger_ut}
+                onChange={e => setForm(p => ({ ...p, auto_retrigger_ut: e.target.checked }))} style={{ width: 16, height: 16, cursor: 'pointer' }} />
+              Fix and Auto-retrigger GP on UT Failure
+            </label>
+            {((form.auto_retrigger && form.run_sonar) || form.auto_retrigger_ut) && <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>max retriggers
               <input type="number" min="1" max="10" value={form.max_retriggers} onChange={e => setForm(p => ({ ...p, max_retriggers: e.target.value }))}
                 style={{ width: 52, margin: '0 4px', fontSize: 12, padding: '2px 4px' }} /></span>}
           </div>

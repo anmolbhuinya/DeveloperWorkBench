@@ -48,6 +48,7 @@ const ResourceSkillPage    = lazy(() => import('./pages/ResourceSkillPage'))
 const ToolsPage            = lazy(() => import('./pages/ToolsPage'))
 const SonarReportPage      = lazy(() => import('./pages/SonarReportPage'))
 const GpItReportPage      = lazy(() => import('./pages/GpItReportPage'))
+const GpBuildReportPage   = lazy(() => import('./pages/GpBuildReportPage'))
 const RegressionParityPage = lazy(() => import('./pages/RegressionParityPage'))
 const AIAnalyzerPage      = lazy(() => import('./pages/AIAnalyzerPage'))
 const CoPilotReviewPage    = lazy(() => import('./pages/CoPilotReviewPage'))
@@ -233,6 +234,7 @@ export default function App() {
               <Route path="/developer-tools"                    element={<ToolsPage />} />
               <Route path="/developer-tools/sonar-report"     element={<SonarReportPage />} />
               <Route path="/developer-tools/gp-it-report"     element={<GpItReportPage />} />
+              <Route path="/developer-tools/gp-build-report"  element={<GpBuildReportPage />} />
               <Route path="/developer-tools/regression-parity" element={<RegressionParityPage />} />
               <Route path="/developer-tools/ai-analyzer"      element={<AIAnalyzerPage />} />
               <Route path="/developer-tools/copilot-review"   element={<CoPilotReviewPage />} />

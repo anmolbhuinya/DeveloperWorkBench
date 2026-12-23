@@ -248,6 +248,25 @@ function ItBadge({ url, terminal, app }) {
   )
 }
 
+function BuildBadge({ url, terminal, app }) {
+  const nav = useNavigate()
+  const [st, setSt] = useState(null)
+  useEffect(() => {
+    if (!url || !terminal) { setSt(null); return }
+    let alive = true
+    fetch(`/api/tools/gp-build-report/status?terminal=1&url=${encodeURIComponent(url)}`).then(r => r.json())
+      .then(d => { if (alive && d.ok) setSt(d) }).catch(() => {})
+    return () => { alive = false }
+  }, [url, terminal])
+  if (!st || !st.available) return <span style={{ color: 'var(--text-muted)' }}>—</span>
+  if (!st.ut_failed) return <span style={{ fontSize: 11, color: 'var(--text-muted)' }} title={`Build stage: ${st.build || 'n/a'}`}>{st.build ? String(st.build).toLowerCase() === 'success' ? '✔ OK' : st.build : '—'}</span>
+  return (
+    <span onClick={() => nav(`/developer-tools/gp-build-report?url=${encodeURIComponent(url)}&app=${encodeURIComponent(app || '')}`)}
+      title="UT failure - click to open the GP Build Report"
+      style={{ fontSize: 11, padding: '1px 7px', borderRadius: 8, whiteSpace: 'nowrap', cursor: 'pointer', border: '1px solid #e53935', color: '#e53935' }}>✖ {st.label || 'UT Failed'}</span>
+  )
+}
+
 function AutoBadge({ auto }) {
   const [, tick] = useState(0)
   useEffect(() => { if (auto?.state !== 'countdown') return; const id = setInterval(() => tick(n => n + 1), 1000); return () => clearInterval(id) }, [auto?.state])
@@ -276,7 +295,7 @@ function AutoGpPanel({ app }) {
   const stColor = s => active(s) ? '#ff9800' : s === 'done' ? '#4caf50' : s === 'error' ? '#e53935' : 'var(--text-muted)'
   return (
     <div className="card" style={{ marginBottom: 10, fontSize: 12 }}>
-      <div style={{ fontWeight: 600, marginBottom: 6 }}>Fix and Auto-retrigger GP on Sonar Failure</div>
+      <div style={{ fontWeight: 600, marginBottom: 6 }}>Fix and Auto-retrigger GP</div>
       {items.slice(0, 4).map(i => {
         const left = Math.max(0, (i.max_retriggers || 0) - (i.retriggers || 0))
         const hist = i.history || []
@@ -286,6 +305,8 @@ function AutoGpPanel({ app }) {
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
               {badge(i.params?.feature_branch || '—', null, 'Feature branch')}
               {badge(i.state, stColor(i.state), 'State')}
+              {i.on_ut && badge('✔ on UT Failure', '#4caf50', 'Fix and Auto-retrigger GP on UT Failure is selected')}
+              {i.on_sonar !== false && badge('✔ on Sonar Failure', '#4caf50', 'Fix and Auto-retrigger GP on Sonar Failure is selected')}
               {badge(i.pid ? `Current GP: #${i.pid}` : 'Current GP: waiting', null)}
               {badge(`${left} of ${i.max_retriggers} Runs remaining`, null)}
               <span style={{ flex: 1 }} />
@@ -298,7 +319,7 @@ function AutoGpPanel({ app }) {
                 {runs.map(h => (
                   <div key={h.pid} style={{ color: 'var(--text-muted)' }}>
                     Run <b>#{h.pid}</b> — {h.status || 'running'}{String(h.pid) === String(i.pid) ? ' (current)' : ''}
-                    {h.fixed && <span style={{ color: '#4caf50' }}> · Sonar issue fixed ({h.fix}) and pushed</span>}
+                    {h.fixed && <span style={{ color: '#4caf50' }}> · {h.kind === 'ut' ? 'UT failure' : 'Sonar issue'} fixed ({h.fix}) and pushed</span>}
                   </div>
                 ))}
               </div>
@@ -324,6 +345,7 @@ function CreateModal({ onClose, initial, releaseBranch, featureBranch, app }) {
     run_sonar:            initial ? isYes(initial.run_sonar ?? initial.sonar) : true,
     run_integration_test: initial ? isYes(initial.run_integration_test) : false,
     auto_retrigger:       false,
+    auto_retrigger_ut:    false,
     max_retriggers:       3,
   })
   const [destEdited,    setDestEdited]    = useState(false)
@@ -405,6 +427,7 @@ function CreateModal({ onClose, initial, releaseBranch, featureBranch, app }) {
         run_sonar:             form.run_sonar  ? 'yes' : 'no',
         run_integration_test:  form.run_integration_test ? 'yes' : 'no',
         auto_retrigger:        !!form.auto_retrigger && form.run_sonar,
+        auto_retrigger_ut:     !!form.auto_retrigger_ut,
         max_retriggers:        Math.max(1, parseInt(form.max_retriggers) || 1),
         integ_category:        form.run_integration_test && catOptions.length > 0 ? catKey : '',
         integ_custom:          form.run_integration_test ? (integSettings.custom_groups || '') : '',
@@ -489,7 +512,12 @@ function CreateModal({ onClose, initial, releaseBranch, featureBranch, app }) {
                 onChange={e => setForm(p => ({ ...p, auto_retrigger: e.target.checked }))} style={{ width: 16, height: 16, cursor: 'pointer' }} />
               Fix and Auto-retrigger GP on Sonar Failure
             </label>
-            {form.auto_retrigger && form.run_sonar && <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>max retriggers
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }} title="If the Jenkins job fails on the UT build (UTs BUILD FAILURE): fix the failed UTs with AI, push with '<ticket>: UTs fixed', and trigger GP again">
+              <input type="checkbox" checked={!!form.auto_retrigger_ut}
+                onChange={e => setForm(p => ({ ...p, auto_retrigger_ut: e.target.checked }))} style={{ width: 16, height: 16, cursor: 'pointer' }} />
+              Fix and Auto-retrigger GP on UT Failure
+            </label>
+            {((form.auto_retrigger && form.run_sonar) || form.auto_retrigger_ut) && <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>max retriggers
               <input type="number" min="1" max="10" value={form.max_retriggers} onChange={e => setForm(p => ({ ...p, max_retriggers: e.target.value }))}
                 style={{ width: 52, margin: '0 4px', fontSize: 12, padding: '2px 4px' }} /></span>}
           </div>
@@ -1358,16 +1386,17 @@ export default function GpRunPage() {
                 <tr>
                   <th style={{ width: 28 }}></th>
                   <th>ID</th>
-                  <th>Ticket</th>
-                  <th>Feature Branch</th>
-                  <th>Dest Branch</th>
-                  <th>Status</th>
-                  <th>ETA</th>
-                  <th>Auto Merge</th>
-                  <th>PR</th>
                   <th>Jenkins</th>
+                  <th>Status</th>
+                  <th>Build</th>
                   <th>Sonar</th>
                   <th>IT</th>
+                  <th>Ticket</th>
+                  <th>PR</th>
+                  <th>Feature Branch</th>
+                  <th>Dest Branch</th>
+                  <th>Auto Merge</th>
+                  <th>ETA</th>
                   <th>Triggered At</th>
                   <th style={{ width: 100 }}></th>
                 </tr>
@@ -1396,6 +1425,25 @@ export default function GpRunPage() {
                         </td>
                         <td><span style={{ fontWeight: 600 }}>{row.project_id}</span></td>
                         <td onClick={e => e.stopPropagation()}>
+                          {row.jenkins_url
+                            ? <a href={row.jenkins_url} target="_blank" rel="noreferrer" title="Open the Jenkins build" style={{ fontSize: 11, padding: '1px 8px', borderRadius: 8, border: '1px solid var(--border)', textDecoration: 'none', whiteSpace: 'nowrap', fontFamily: 'monospace' }}>#{jid}</a>
+                            : <span style={{ color: 'var(--text-muted)' }}>—</span>}
+                        </td>
+                        <td><StatusBadge value={effStatus} /><AutoBadge auto={row.auto} /></td>
+                        <td onClick={e => e.stopPropagation()}>
+                          <BuildBadge url={row.jenkins_url} terminal={isTerm} app={activeApp} />
+                        </td>
+                        <td onClick={e => e.stopPropagation()}>
+                          {effSonar
+                            ? <SonarQgBadge qg={effSonarQg} to={`/developer-tools/sonar-report?sonarUrl=${encodeURIComponent(effSonar)}`} />
+                            : row.sonar
+                              ? <span className="mono" style={{ fontSize: 12, color: row.sonar === 'yes' ? 'var(--text)' : 'var(--text-muted)' }}>{row.sonar}</span>
+                              : <span style={{ color: 'var(--text-muted)' }}>—</span>}
+                        </td>
+                        <td onClick={e => e.stopPropagation()}>
+                          <ItBadge url={row.jenkins_url} terminal={isTerm} app={activeApp} />
+                        </td>
+                        <td onClick={e => e.stopPropagation()}>
                           {ticketHref
                             ? <a href={ticketHref} target="_blank" rel="noreferrer"
                                  style={{ color: 'var(--primary)', fontWeight: 500, fontSize: 13 }}>
@@ -1404,6 +1452,9 @@ export default function GpRunPage() {
                             : <span style={{ color: row.ticket_id ? 'var(--primary)' : 'var(--text-muted)', fontWeight: 500 }}>
                                 {row.ticket_id || '—'}
                               </span>}
+                        </td>
+                        <td onClick={e => e.stopPropagation()}>
+                          <PrBadge prUrl={row.pr_url} prStatus={row.pr_status} />
                         </td>
                         <td onClick={e => e.stopPropagation()}>
                           {branchHref
@@ -1423,36 +1474,17 @@ export default function GpRunPage() {
                               </a>
                             : <span className="mono" style={{ fontSize: 12 }} title={row.dest_branch}>{row.dest_branch ? row.dest_branch.slice(0, 14) : '—'}</span>}
                         </td>
-                        <td><StatusBadge value={effStatus} /><AutoBadge auto={row.auto} /></td>
+                        <td>
+                          {row.auto_merge
+                            ? <span className="mono" style={{ fontSize: 12, color: (row.auto_merge || '').toLowerCase() === 'yes' ? '#2e7d32' : 'var(--text-muted)' }}>{row.auto_merge}</span>
+                            : <span style={{ color: 'var(--text-muted)' }}>—</span>}
+                        </td>
                         <td>
                           {isElig && effEta !== null && effEta !== undefined
                             ? <span style={{ fontSize: 12, color: effEta < 0 ? 'var(--warning, orange)' : 'var(--text-muted)' }}>
                                 {fmtEta(effEta)}
                               </span>
                             : <span style={{ color: 'var(--text-muted)' }}>—</span>}
-                        </td>
-                        <td>
-                          {row.auto_merge
-                            ? <span className="mono" style={{ fontSize: 12, color: (row.auto_merge || '').toLowerCase() === 'yes' ? '#2e7d32' : 'var(--text-muted)' }}>{row.auto_merge}</span>
-                            : <span style={{ color: 'var(--text-muted)' }}>—</span>}
-                        </td>
-                        <td onClick={e => e.stopPropagation()}>
-                          <PrBadge prUrl={row.pr_url} prStatus={row.pr_status} />
-                        </td>
-                        <td onClick={e => e.stopPropagation()}>
-                          {row.jenkins_url
-                            ? <a href={row.jenkins_url} target="_blank" rel="noreferrer" className="mono" style={{ fontSize: 12 }}>↗ #{jid}</a>
-                            : <span style={{ color: 'var(--text-muted)' }}>—</span>}
-                        </td>
-                        <td onClick={e => e.stopPropagation()}>
-                          {effSonar
-                            ? <SonarQgBadge qg={effSonarQg} to={`/developer-tools/sonar-report?sonarUrl=${encodeURIComponent(effSonar)}`} />
-                            : row.sonar
-                              ? <span className="mono" style={{ fontSize: 12, color: row.sonar === 'yes' ? 'var(--text)' : 'var(--text-muted)' }}>{row.sonar}</span>
-                              : <span style={{ color: 'var(--text-muted)' }}>—</span>}
-                        </td>
-                        <td onClick={e => e.stopPropagation()}>
-                          <ItBadge url={row.jenkins_url} terminal={isTerm} app={activeApp} />
                         </td>
                         <td>
                           <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
@@ -1486,7 +1518,7 @@ export default function GpRunPage() {
                       </tr>
                       {isOpen && (
                         <tr>
-                          <td colSpan={14} style={{ background: 'var(--surface2)', padding: '12px 16px 12px 32px' }}>
+                          <td colSpan={15} style={{ background: 'var(--surface2)', padding: '12px 16px 12px 32px' }}>
                             <DetailPanel row={row} live={live} jiraBase={jiraBase} githubRepo={githubRepo} />
                           </td>
                         </tr>
@@ -1816,16 +1848,17 @@ export function GpRunTab({ app, branch, releaseBranch: _releaseBranchProp, featu
                 <tr>
                   <th style={{ width: 28 }}></th>
                   <th>ID</th>
-                  <th>Ticket</th>
-                  <th>Feature Branch</th>
-                  <th>Dest Branch</th>
-                  <th>Status</th>
-                  <th>ETA</th>
-                  <th>Auto Merge</th>
-                  <th>PR</th>
                   <th>Jenkins</th>
+                  <th>Status</th>
+                  <th>Build</th>
                   <th>Sonar</th>
                   <th>IT</th>
+                  <th>Ticket</th>
+                  <th>PR</th>
+                  <th>Feature Branch</th>
+                  <th>Dest Branch</th>
+                  <th>Auto Merge</th>
+                  <th>ETA</th>
                   <th>Triggered At</th>
                   <th style={{ width: 100 }}></th>
                 </tr>
@@ -1854,9 +1887,31 @@ export function GpRunTab({ app, branch, releaseBranch: _releaseBranchProp, featu
                         </td>
                         <td><span style={{ fontWeight: 600 }}>{row.project_id}</span></td>
                         <td onClick={e => e.stopPropagation()}>
+                          {row.jenkins_url
+                            ? <a href={row.jenkins_url} target="_blank" rel="noreferrer" title="Open the Jenkins build" style={{ fontSize: 11, padding: '1px 8px', borderRadius: 8, border: '1px solid var(--border)', textDecoration: 'none', whiteSpace: 'nowrap', fontFamily: 'monospace' }}>#{jid}</a>
+                            : <span style={{ color: 'var(--text-muted)' }}>—</span>}
+                        </td>
+                        <td><StatusBadge value={effStatus} /><AutoBadge auto={row.auto} /></td>
+                        <td onClick={e => e.stopPropagation()}>
+                          <BuildBadge url={row.jenkins_url} terminal={isTerm} app={app} />
+                        </td>
+                        <td onClick={e => e.stopPropagation()}>
+                          {effSonar
+                            ? <SonarQgBadge qg={effSonarQg} to={`/developer-tools/sonar-report?sonarUrl=${encodeURIComponent(effSonar)}`} />
+                            : row.sonar
+                              ? <span className="mono" style={{ fontSize: 12, color: row.sonar === 'yes' ? 'var(--text)' : 'var(--text-muted)' }}>{row.sonar}</span>
+                              : <span style={{ color: 'var(--text-muted)' }}>—</span>}
+                        </td>
+                        <td onClick={e => e.stopPropagation()}>
+                          <ItBadge url={row.jenkins_url} terminal={isTerm} app={app} />
+                        </td>
+                        <td onClick={e => e.stopPropagation()}>
                           {ticketHref
                             ? <a href={ticketHref} target="_blank" rel="noreferrer" style={{ color: 'var(--primary)', fontWeight: 500, fontSize: 13 }}>{row.ticket_id}</a>
                             : <span style={{ color: row.ticket_id ? 'var(--primary)' : 'var(--text-muted)', fontWeight: 500 }}>{row.ticket_id || '—'}</span>}
+                        </td>
+                        <td onClick={e => e.stopPropagation()}>
+                          <PrBadge prUrl={row.pr_url} prStatus={row.pr_status} />
                         </td>
                         <td onClick={e => e.stopPropagation()}>
                           {branchHref
@@ -1868,32 +1923,15 @@ export function GpRunTab({ app, branch, releaseBranch: _releaseBranchProp, featu
                             ? <a href={destHref} target="_blank" rel="noreferrer" className="mono" style={{ fontSize: 12 }} title={row.dest_branch}>{row.dest_branch.slice(0, 14)}{row.dest_branch.length > 14 ? '…' : ''}</a>
                             : <span className="mono" style={{ fontSize: 12 }} title={row.dest_branch}>{row.dest_branch ? row.dest_branch.slice(0, 14) : '—'}</span>}
                         </td>
-                        <td><StatusBadge value={effStatus} /><AutoBadge auto={row.auto} /></td>
-                        <td>
-                          {isElig && effEta !== null && effEta !== undefined
-                            ? <span style={{ fontSize: 12, color: effEta < 0 ? 'var(--warning, orange)' : 'var(--text-muted)' }}>{fmtEta(effEta)}</span>
-                            : <span style={{ color: 'var(--text-muted)' }}>—</span>}
-                        </td>
                         <td>
                           {row.auto_merge
                             ? <span className="mono" style={{ fontSize: 12, color: (row.auto_merge || '').toLowerCase() === 'yes' ? '#2e7d32' : 'var(--text-muted)' }}>{row.auto_merge}</span>
                             : <span style={{ color: 'var(--text-muted)' }}>—</span>}
                         </td>
-                        <td onClick={e => e.stopPropagation()}>
-                          <PrBadge prUrl={row.pr_url} prStatus={row.pr_status} />
-                        </td>
-                        <td onClick={e => e.stopPropagation()}>
-                          {row.jenkins_url ? <a href={row.jenkins_url} target="_blank" rel="noreferrer" className="mono" style={{ fontSize: 12 }}>↗ #{jid}</a> : <span style={{ color: 'var(--text-muted)' }}>—</span>}
-                        </td>
-                        <td onClick={e => e.stopPropagation()}>
-                          {effSonar
-                            ? <SonarQgBadge qg={effSonarQg} to={`/developer-tools/sonar-report?sonarUrl=${encodeURIComponent(effSonar)}`} />
-                            : row.sonar
-                              ? <span className="mono" style={{ fontSize: 12, color: row.sonar === 'yes' ? 'var(--text)' : 'var(--text-muted)' }}>{row.sonar}</span>
-                              : <span style={{ color: 'var(--text-muted)' }}>—</span>}
-                        </td>
-                        <td onClick={e => e.stopPropagation()}>
-                          <ItBadge url={row.jenkins_url} terminal={isTerm} app={app} />
+                        <td>
+                          {isElig && effEta !== null && effEta !== undefined
+                            ? <span style={{ fontSize: 12, color: effEta < 0 ? 'var(--warning, orange)' : 'var(--text-muted)' }}>{fmtEta(effEta)}</span>
+                            : <span style={{ color: 'var(--text-muted)' }}>—</span>}
                         </td>
                         <td>
                           <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
@@ -1926,7 +1964,7 @@ export function GpRunTab({ app, branch, releaseBranch: _releaseBranchProp, featu
                       </tr>
                       {isOpen && (
                         <tr>
-                          <td colSpan={14} style={{ background: 'var(--surface2)', padding: '12px 16px 12px 32px' }}>
+                          <td colSpan={15} style={{ background: 'var(--surface2)', padding: '12px 16px 12px 32px' }}>
                             <DetailPanel row={row} live={live} jiraBase={jiraBase} githubRepo={githubRepo} />
                           </td>
                         </tr>
