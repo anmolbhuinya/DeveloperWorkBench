@@ -36746,10 +36746,25 @@ sys.exit(out.channel.recv_exit_status())
         steps = []
 
         def _git(*args, cwd, timeout=120):
-            r = _sub_sb.run(["git"] + list(args), cwd=cwd,
-                            capture_output=True, text=True, encoding="utf-8",
-                            errors="replace", creationflags=_cf, timeout=timeout)
-            return r.returncode == 0, (r.stdout + r.stderr).strip()
+            def run():
+                try:   # git is slow on this big repo (status alone ~25 s): never let a short timeout turn into a 500
+                    r = _sub_sb.run(["git"] + list(args), cwd=cwd,
+                                    capture_output=True, text=True, encoding="utf-8",
+                                    errors="replace", creationflags=_cf, timeout=max(timeout, 240))
+                    return r.returncode == 0, (r.stdout + r.stderr).strip()
+                except Exception as ex:
+                    return False, f"git {' '.join(args[:2])} failed: {ex}"
+            ok, out = run()
+            if not ok and "index.lock" in out and "File exists" in out:
+                # a stale lock (left by a crashed git) blocks every command: remove it only when no git process is running, then retry once
+                try:
+                    tl = _sub_sb.run(["tasklist", "/FI", "IMAGENAME eq git.exe", "/NH"], capture_output=True, text=True, creationflags=_cf, timeout=15).stdout
+                    if "git.exe" not in tl.lower():
+                        lock = Path(cwd) / ".git" / "index.lock"
+                        if lock.is_file(): lock.unlink(); ok, out = run()
+                except Exception:
+                    pass
+            return ok, out
 
         # 1. Build check
         build_running = False
