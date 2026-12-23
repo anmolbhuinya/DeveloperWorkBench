@@ -1,0 +1,83 @@
+{
+  "version": "1.0.0",
+  "evaluationOrder": [
+    {
+      "priority": 1,
+      "id": "VERIFY_COMPARABILITY",
+      "compare": [
+        "R",
+        "BG",
+        "G",
+        "L"
+      ],
+      "condition": "Confirm same IT identity and that each PASS/FAIL result was actually executed; record commit SHA, test version, configuration and test data.",
+      "onMismatch": "INCONCLUSIVE; do not force one of the 52 rules."
+    },
+    {
+      "priority": 2,
+      "id": "BASELINE_GP_VS_CURRENT_GP",
+      "compare": [
+        "BG",
+        "G"
+      ],
+      "purpose": "Detect whether current GP failure existed in baseline GP."
+    },
+    {
+      "priority": 3,
+      "id": "CURRENT_GP_VS_LOCAL",
+      "compare": [
+        "G",
+        "L"
+      ],
+      "purpose": "Identify shared current failure signature or environment-specific difference."
+    },
+    {
+      "priority": 4,
+      "id": "REGRESSION_VS_BASELINE_GP",
+      "compare": [
+        "R",
+        "BG"
+      ],
+      "purpose": "Detect baseline CI inconsistency and pre-existing failures."
+    },
+    {
+      "priority": 5,
+      "id": "MATCH_ALL_FAILURE_SIGNATURES",
+      "compare": [
+        "R",
+        "BG",
+        "G",
+        "L"
+      ],
+      "purpose": "Partition failing executions by normalized exception and error message; select the unique IT4 rule."
+    },
+    {
+      "priority": 6,
+      "id": "ROOT_CAUSE_CATALOG",
+      "compare": [
+        "exception",
+        "errorMessage",
+        "ruleCategory"
+      ],
+      "purpose": "Rank potential root causes using patterns and rule applicability; never treat a signature match as proof."
+    },
+    {
+      "priority": 7,
+      "id": "REMEDIATION",
+      "compare": [
+        "rootCauseCandidates"
+      ],
+      "purpose": "Display evidence, investigation actions and remediation; return unknown when evidence is insufficient."
+    }
+  ],
+  "statusValues": [
+    "PASS",
+    "FAIL"
+  ],
+  "otherStatuses": [
+    "NOT_RUN",
+    "ABORTED",
+    "UNKNOWN"
+  ],
+  "otherStatusHandling": "Do not classify under these 52 rules; return INCONCLUSIVE or use separate rules."
+}
