@@ -558,6 +558,12 @@ function DailyStatusPanel({ file, jiraUrlFn }) {
     if (day === today && draft !== (r.cells[day] || '')) { const d = await post('/save', { row: r.row, date: day, text: draft }); return done(d) }
     done({ ok: true })
   }
+  const publish = async (r, day) => {
+    if (!window.confirm(`Publish the ${day} status as a comment on ${r.jira}?`)) return
+    setBusy(true); setSaveErr(''); setSaveOk('')
+    const d = await post('/publish-jira', { jira: r.jira, date: day, text: r.cells[day] || '' }); setBusy(false)
+    if (d.ok) setSaveOk(`Published to ${r.jira} at ${new Date().toLocaleTimeString()}`); else setSaveErr(d.error || 'Not published')
+  }
   const del = async () => {
     setBusy(true); const d = await post('/row/delete', { row: delRow.row }); setBusy(false)
     if (d.ok) { setDelRow(null); await load() } else setSaveErr(d.error || 'Not deleted')
@@ -637,7 +643,8 @@ function DailyStatusPanel({ file, jiraUrlFn }) {
                 <label style={{ flex: 1, fontSize: 11 }}>Story<input value={fs} onChange={e => setFs(e.target.value)} style={inp} /></label>
               </div>
               {!add && prev && <div style={{ marginBottom: 10 }}>
-                <div style={{ fontSize: 11, fontWeight: 700, marginBottom: 3 }}>Previous working day · {fmt(prev)}</div>
+                <div style={{ fontSize: 11, fontWeight: 700, marginBottom: 3, display: 'flex', alignItems: 'center', gap: 8 }}>Previous working day · {fmt(prev)}
+                  <button className="btn btn-sm" style={{ marginLeft: 'auto' }} disabled={busy || !r.jira || !(r.cells[prev] || '').trim()} title={r.jira ? `Post this status as a comment on ${r.jira}` : 'Add a JIRA ticket to this row first'} onClick={() => publish(r, prev)}>Publish to JIRA</button></div>
                 <div style={{ whiteSpace: 'pre-wrap', fontSize: 12, padding: '6px 8px', border: '1px solid var(--border)', borderRadius: 4, background: 'var(--surface2)', minHeight: 60, maxHeight: full ? '30vh' : 200, overflow: 'auto' }}>{r.cells[prev] || <span style={{ color: 'var(--text-muted)' }}>No status entered</span>}</div>
               </div>}
               {!add && <>
