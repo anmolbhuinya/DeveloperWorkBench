@@ -36025,6 +36025,27 @@ sys.exit(out.channel.recv_exit_status())
         if r.status_code != 200: return jsonify({"ok": False, "error": f"JIRA returned {r.status_code} for {k}"})
         return jsonify({"ok": True, "summary": (r.json().get("fields") or {}).get("summary") or ""})
 
+    @app.route("/api/project-management/sprint/daily-status/publish-jira", methods=["POST"])
+    def api_ds_publish_jira():
+        """Post a day's Daily Status text as a comment on the row's JIRA ticket."""
+        import re as _r
+        b = request.get_json(silent=True) or {}
+        k, text, day = str(b.get("jira") or "").strip().upper(), str(b.get("text") or "").strip(), str(b.get("date") or "").strip()
+        if not _r.fullmatch(r"[A-Z][A-Z0-9]+-\d+", k): return jsonify({"ok": False, "error": "The row has no valid JIRA ticket"})
+        if not text: return jsonify({"ok": False, "error": "No status to publish for that day"})
+        creds, err = _jira_creds()
+        if not creds: return jsonify({"ok": False, "error": err or "JIRA credentials are not configured"})
+        body = ("Daily status - %s\n%s" % (day, text)) if day else text
+        try:
+            import requests as _rq, urllib3 as _u3
+            from requests.auth import HTTPBasicAuth as _ba
+            _u3.disable_warnings()
+            r = _rq.post(f"{creds['base_url']}/rest/api/2/issue/{k}/comment", json={"body": body}, auth=_ba(creds["email"], creds["api_token"]),
+                         headers={"Accept": "application/json"}, timeout=20, verify=False)
+        except Exception as ex: return jsonify({"ok": False, "error": f"JIRA not reachable: {ex}"})
+        if r.status_code not in (200, 201): return jsonify({"ok": False, "error": f"JIRA returned {r.status_code} for {k}"})
+        return jsonify({"ok": True})
+
     @app.route("/api/project-management/sprint/open", methods=["POST"])
     def api_tm_sprint_open():
         import subprocess as _sp
@@ -40377,116 +40398,116 @@ sys.exit(out.channel.recv_exit_status())
         if lines and lines[0].startswith("# "): title = lines[0][2:].strip()
         return jsonify({"ok": True, "status": job.get("status"), "title": title, "body": body, "full": text.strip()})
 
-    # ── Tools > GP Build Report: build-stage status (wfapi/describe) of a GP build and the UT build log ──
-    _GPBR_DIR = Path(__file__).parent.parent.parent / "Tools" / "GPBuildReportGenerator"
-    _GPBR_DEFAULTS = {"status_suffix": "wfapi/describe", "stages": [{"stage": "Build", "message": "UTs BUILD FAILURE", "log_suffix": "artifact/UTs-build.log", "label": "UT Failed"}]}
-    _gpbr_cache = {}
-
-    def _gpbr_cfg():
-        import json as _j
-        d = {"status_suffix": _GPBR_DEFAULTS["status_suffix"], "stages": [dict(x) for x in _GPBR_DEFAULTS["stages"]]}
-        try: d.update(_j.loads((_GPBR_DIR / "config.json").read_text(encoding="utf-8")))
-        except Exception: pass
-        return d
-
-    @app.route("/api/tools/gp-build-report/config", methods=["GET", "POST"])
-    def api_gpbr_config():
-        import json as _j
-        if request.method == "POST":
-            b = request.get_json() or {}
-            d = _gpbr_cfg()
-            if "status_suffix" in b: d["status_suffix"] = str(b["status_suffix"] or "").strip() or _GPBR_DEFAULTS["status_suffix"]
-            if "stages" in b:
-                d["stages"] = [{"stage": str(x.get("stage") or "").strip(), "message": str(x.get("message") or "").strip(),
-                                "log_suffix": str(x.get("log_suffix") or "").strip(), "label": str(x.get("label") or "").strip() or "UT Failed"}
-                               for x in (b["stages"] or []) if str(x.get("stage") or "").strip()]
-            _GPBR_DIR.mkdir(parents=True, exist_ok=True)
-            (_GPBR_DIR / "config.json").write_text(_j.dumps(d, indent=1), encoding="utf-8")
-            _gpbr_cache.clear()
-        return jsonify({"ok": True, **_gpbr_cfg()})
-
-    def _gpbr_parse_log(log):
-        """UT build log -> passed / failed, the surefire summary and the Results block."""
-        import re as _re
-        t = _re.sub(r"\x1b\[[0-9;]*m", "", log or "")
-        lines = t.splitlines()
-        res = _re.findall(r"BUILD (SUCCESS|FAILURE)", t)
-        out = {"result": "passed" if res and res[-1] == "SUCCESS" else "failed" if res else "unknown", "summary": "", "results": "", "errors": ""}
-        summ = [i for i, l in enumerate(lines) if _re.match(r"^\[\w+\]\s+Tests run: \d+, Failures: \d+, Errors: \d+, Skipped: \d+\s*$", l)]
-        if summ: out["summary"] = _re.sub(r"^\[\w+\]\s+", "", lines[summ[-1]]).strip()
-        ri = [i for i, l in enumerate(lines) if _re.match(r"^\[\w+\]\s+Results:\s*$", l)]
-        if ri:
-            a = ri[-1]; b = next((i for i in summ if i > a), None)
-            out["results"] = "\n".join(lines[a:(b + 1) if b is not None else a + 60]).strip()
-        if out["result"] == "failed" and not out["results"]:
-            out["errors"] = "\n".join([l for l in lines if "[ERROR]" in l][:60])
-        return out
-
-    def _gpbr_analyse(url, with_log=True):
-        """Status of the configured stages of a GP build; for a matched failure stage also the parsed log."""
-        import json as _j
-        base = _gpit_base(url)
-        cfg = _gpbr_cfg()
-        if not base.startswith("http"): return {"ok": False, "error": "Enter the GP job URL, e.g. http://host/job/apache/job/payor-end-to-end/1332"}
-        try: r = _gpit_get(base, cfg["status_suffix"])
-        except Exception as e: return {"ok": False, "error": f"Could not reach Jenkins: {e}"}
-        if r.status_code in (401, 403): return {"ok": False, "error": "Jenkins authentication failed - check jenkins_username / jenkins_api_token in secrets.xlsx."}
-        if r.status_code != 200: return {"ok": False, "error": f"Jenkins returned HTTP {r.status_code} for {base}/{cfg['status_suffix'].lstrip('/')}"}
-        try: j = r.json()
-        except Exception: return {"ok": False, "error": "Jenkins did not return JSON - check the build status path."}
-        stages = [{"name": x.get("name"), "status": x.get("status"), "message": ((x.get("error") or {}).get("message") or ""), "ms": x.get("durationMillis")} for x in (j.get("stages") or [])]
-        top = str((j.get("error") or {}).get("message") or "")
-        res = {"ok": True, "url": base, "status": j.get("status"), "stages": stages, "message": top, "ut_failed": False, "ut": None, "failures": []}
-        for rule in cfg["stages"]:
-            st = next((x for x in stages if str(x["name"]).strip().lower() == rule["stage"].lower()), None)
-            if not st: continue
-            txt = (st["message"] + " " + (top if str(st.get("status")).upper() in ("FAILED", "FAILURE", "ABORTED") else "")).lower()
-            hit = bool(rule["message"]) and rule["message"].lower() in txt
-            res["failures"].append({"stage": st["name"], "status": st["status"], "message": st["message"], "matched": hit, "label": rule.get("label") or "UT Failed", "log_suffix": rule.get("log_suffix")})
-            if hit and not res["ut_failed"]:
-                res["ut_failed"] = True; res["ut"] = {"stage": st["name"], "message": rule["message"], "label": rule.get("label") or "UT Failed"}
-                if rule.get("log_suffix"):
-                    lu = base + "/" + rule["log_suffix"].lstrip("/")
-                    res["ut"]["log_url"] = lu
-                    if with_log:
-                        try:
-                            lr = _gpit_get(base, rule["log_suffix"])
-                            res["ut"].update(_gpbr_parse_log(lr.text) if lr.status_code == 200 else {"result": "unknown", "summary": "", "results": "", "errors": f"UT log not available (HTTP {lr.status_code})"})
-                        except Exception as e:
-                            res["ut"].update({"result": "unknown", "summary": "", "results": "", "errors": f"UT log not reachable: {e}"})
-        return res
-
-    @app.route("/api/tools/gp-build-report/report", methods=["POST"])
-    def api_gpbr_report():
-        return jsonify(_gpbr_analyse((request.get_json() or {}).get("url")))
-
-    @app.route("/api/tools/gp-build-report/status", methods=["GET"])
-    def api_gpbr_status():
-        base = _gpit_base(request.args.get("url"))
-        if base in _gpbr_cache: return jsonify(_gpbr_cache[base])
-        a = _gpbr_analyse(base, with_log=False)
-        out = {"ok": a.get("ok", False), "available": bool(a.get("ok")), "ut_failed": bool(a.get("ut_failed")), "label": (a.get("ut") or {}).get("label", ""),
-               "build": next((f["status"] for f in a.get("failures", [])), "")}
-        if a.get("ok") and request.args.get("terminal") == "1": _gpbr_cache[base] = out
-        return jsonify(out)
-
-    def _gpbr_prompt(a):
-        u = a.get("ut") or {}
-        return ("The Unit Tests (UTs) of the GP (Jenkins) build failed. Fix them.\n\n"
-                f"Build: {a['url']}\nUT build log: {u.get('log_url', '')}\n{u.get('summary', '')}\n\n{u.get('results') or u.get('errors') or ''}\n\n"
-                "Analyse each failing test and the code it covers. Decide whether the production code or the test is wrong and apply the minimum change needed "
-                "to make the failing tests pass without breaking other tests. Run the failing tests with Maven from the project to confirm they pass. "
-                "Do not commit or push. Summarise what you changed when done.")
-
-    @app.route("/api/tools/gp-build-report/fix", methods=["POST"])
-    def api_gpbr_fix():
-        b = request.get_json() or {}
-        a = _gpbr_analyse(b.get("url"))
-        if not a.get("ok"): return jsonify(a)
-        if not a.get("ut_failed") or (a["ut"].get("result") != "failed"): return jsonify({"ok": False, "error": "This build has no failed UTs to fix."})
-        app_name = str(b.get("app") or "Payor")
-        return _start_ai_job(f"{app_name}/ut_{abs(hash(a['url'])) % 10**8}", app_name, _gpbr_prompt(a), [], "fix", "fixing failed UTs")
-
+    # ── Tools > GP Build Report: build-stage status (wfapi/describe) of a GP build and the UT build log ──
+    _GPBR_DIR = Path(__file__).parent.parent.parent / "Tools" / "GPBuildReportGenerator"
+    _GPBR_DEFAULTS = {"status_suffix": "wfapi/describe", "stages": [{"stage": "Build", "message": "UTs BUILD FAILURE", "log_suffix": "artifact/UTs-build.log", "label": "UT Failed"}]}
+    _gpbr_cache = {}
+
+    def _gpbr_cfg():
+        import json as _j
+        d = {"status_suffix": _GPBR_DEFAULTS["status_suffix"], "stages": [dict(x) for x in _GPBR_DEFAULTS["stages"]]}
+        try: d.update(_j.loads((_GPBR_DIR / "config.json").read_text(encoding="utf-8")))
+        except Exception: pass
+        return d
+
+    @app.route("/api/tools/gp-build-report/config", methods=["GET", "POST"])
+    def api_gpbr_config():
+        import json as _j
+        if request.method == "POST":
+            b = request.get_json() or {}
+            d = _gpbr_cfg()
+            if "status_suffix" in b: d["status_suffix"] = str(b["status_suffix"] or "").strip() or _GPBR_DEFAULTS["status_suffix"]
+            if "stages" in b:
+                d["stages"] = [{"stage": str(x.get("stage") or "").strip(), "message": str(x.get("message") or "").strip(),
+                                "log_suffix": str(x.get("log_suffix") or "").strip(), "label": str(x.get("label") or "").strip() or "UT Failed"}
+                               for x in (b["stages"] or []) if str(x.get("stage") or "").strip()]
+            _GPBR_DIR.mkdir(parents=True, exist_ok=True)
+            (_GPBR_DIR / "config.json").write_text(_j.dumps(d, indent=1), encoding="utf-8")
+            _gpbr_cache.clear()
+        return jsonify({"ok": True, **_gpbr_cfg()})
+
+    def _gpbr_parse_log(log):
+        """UT build log -> passed / failed, the surefire summary and the Results block."""
+        import re as _re
+        t = _re.sub(r"\x1b\[[0-9;]*m", "", log or "")
+        lines = t.splitlines()
+        res = _re.findall(r"BUILD (SUCCESS|FAILURE)", t)
+        out = {"result": "passed" if res and res[-1] == "SUCCESS" else "failed" if res else "unknown", "summary": "", "results": "", "errors": ""}
+        summ = [i for i, l in enumerate(lines) if _re.match(r"^\[\w+\]\s+Tests run: \d+, Failures: \d+, Errors: \d+, Skipped: \d+\s*$", l)]
+        if summ: out["summary"] = _re.sub(r"^\[\w+\]\s+", "", lines[summ[-1]]).strip()
+        ri = [i for i, l in enumerate(lines) if _re.match(r"^\[\w+\]\s+Results:\s*$", l)]
+        if ri:
+            a = ri[-1]; b = next((i for i in summ if i > a), None)
+            out["results"] = "\n".join(lines[a:(b + 1) if b is not None else a + 60]).strip()
+        if out["result"] == "failed" and not out["results"]:
+            out["errors"] = "\n".join([l for l in lines if "[ERROR]" in l][:60])
+        return out
+
+    def _gpbr_analyse(url, with_log=True):
+        """Status of the configured stages of a GP build; for a matched failure stage also the parsed log."""
+        import json as _j
+        base = _gpit_base(url)
+        cfg = _gpbr_cfg()
+        if not base.startswith("http"): return {"ok": False, "error": "Enter the GP job URL, e.g. http://host/job/apache/job/payor-end-to-end/1332"}
+        try: r = _gpit_get(base, cfg["status_suffix"])
+        except Exception as e: return {"ok": False, "error": f"Could not reach Jenkins: {e}"}
+        if r.status_code in (401, 403): return {"ok": False, "error": "Jenkins authentication failed - check jenkins_username / jenkins_api_token in secrets.xlsx."}
+        if r.status_code != 200: return {"ok": False, "error": f"Jenkins returned HTTP {r.status_code} for {base}/{cfg['status_suffix'].lstrip('/')}"}
+        try: j = r.json()
+        except Exception: return {"ok": False, "error": "Jenkins did not return JSON - check the build status path."}
+        stages = [{"name": x.get("name"), "status": x.get("status"), "message": ((x.get("error") or {}).get("message") or ""), "ms": x.get("durationMillis")} for x in (j.get("stages") or [])]
+        top = str((j.get("error") or {}).get("message") or "")
+        res = {"ok": True, "url": base, "status": j.get("status"), "stages": stages, "message": top, "ut_failed": False, "ut": None, "failures": []}
+        for rule in cfg["stages"]:
+            st = next((x for x in stages if str(x["name"]).strip().lower() == rule["stage"].lower()), None)
+            if not st: continue
+            txt = (st["message"] + " " + (top if str(st.get("status")).upper() in ("FAILED", "FAILURE", "ABORTED") else "")).lower()
+            hit = bool(rule["message"]) and rule["message"].lower() in txt
+            res["failures"].append({"stage": st["name"], "status": st["status"], "message": st["message"], "matched": hit, "label": rule.get("label") or "UT Failed", "log_suffix": rule.get("log_suffix")})
+            if hit and not res["ut_failed"]:
+                res["ut_failed"] = True; res["ut"] = {"stage": st["name"], "message": rule["message"], "label": rule.get("label") or "UT Failed"}
+                if rule.get("log_suffix"):
+                    lu = base + "/" + rule["log_suffix"].lstrip("/")
+                    res["ut"]["log_url"] = lu
+                    if with_log:
+                        try:
+                            lr = _gpit_get(base, rule["log_suffix"])
+                            res["ut"].update(_gpbr_parse_log(lr.text) if lr.status_code == 200 else {"result": "unknown", "summary": "", "results": "", "errors": f"UT log not available (HTTP {lr.status_code})"})
+                        except Exception as e:
+                            res["ut"].update({"result": "unknown", "summary": "", "results": "", "errors": f"UT log not reachable: {e}"})
+        return res
+
+    @app.route("/api/tools/gp-build-report/report", methods=["POST"])
+    def api_gpbr_report():
+        return jsonify(_gpbr_analyse((request.get_json() or {}).get("url")))
+
+    @app.route("/api/tools/gp-build-report/status", methods=["GET"])
+    def api_gpbr_status():
+        base = _gpit_base(request.args.get("url"))
+        if base in _gpbr_cache: return jsonify(_gpbr_cache[base])
+        a = _gpbr_analyse(base, with_log=False)
+        out = {"ok": a.get("ok", False), "available": bool(a.get("ok")), "ut_failed": bool(a.get("ut_failed")), "label": (a.get("ut") or {}).get("label", ""),
+               "build": next((f["status"] for f in a.get("failures", [])), "")}
+        if a.get("ok") and request.args.get("terminal") == "1": _gpbr_cache[base] = out
+        return jsonify(out)
+
+    def _gpbr_prompt(a):
+        u = a.get("ut") or {}
+        return ("The Unit Tests (UTs) of the GP (Jenkins) build failed. Fix them.\n\n"
+                f"Build: {a['url']}\nUT build log: {u.get('log_url', '')}\n{u.get('summary', '')}\n\n{u.get('results') or u.get('errors') or ''}\n\n"
+                "Analyse each failing test and the code it covers. Decide whether the production code or the test is wrong and apply the minimum change needed "
+                "to make the failing tests pass without breaking other tests. Run the failing tests with Maven from the project to confirm they pass. "
+                "Do not commit or push. Summarise what you changed when done.")
+
+    @app.route("/api/tools/gp-build-report/fix", methods=["POST"])
+    def api_gpbr_fix():
+        b = request.get_json() or {}
+        a = _gpbr_analyse(b.get("url"))
+        if not a.get("ok"): return jsonify(a)
+        if not a.get("ut_failed") or (a["ut"].get("result") != "failed"): return jsonify({"ok": False, "error": "This build has no failed UTs to fix."})
+        app_name = str(b.get("app") or "Payor")
+        return _start_ai_job(f"{app_name}/ut_{abs(hash(a['url'])) % 10**8}", app_name, _gpbr_prompt(a), [], "fix", "fixing failed UTs")
+
     # ── Tools > GP IT Report: failed ITs of a GP (Jenkins) build, with local / remote re-run ──
     _GPIT_DIR = Path(__file__).parent.parent.parent / "Tools" / "GPITReportGenerator"
     _GPIT_DEFAULTS = {"report_suffix": "/testReport/api/json", "app": "Payor", "scope": "local", "module": "", "vm_ip": ""}
