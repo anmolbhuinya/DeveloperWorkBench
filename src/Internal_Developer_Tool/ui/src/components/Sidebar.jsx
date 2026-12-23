@@ -77,10 +77,11 @@ const SECTIONS = [
     label: 'Tools',
     path: '/developer-tools',
     items: [
+      { label: 'GP Build Report', path: '/developer-tools/gp-build-report' },
+      { label: 'AI PR Review',  path: '/developer-tools/copilot-review' },
       { label: 'Sonar Report',  path: '/developer-tools/sonar-report'   },
       { label: 'GP IT Report',  path: '/developer-tools/gp-it-report'   },
       { label: 'Regression Parity', path: '/developer-tools/regression-parity' },
-      { label: 'AI PR Review',  path: '/developer-tools/copilot-review' },
       { label: 'AI Analyzer',   path: '/developer-tools/ai-analyzer'    },
       { label: 'M2 Repo Cleaner',   path: '/developer-tools/m2-repo-cleaner' },
       { label: 'Project Cleaner',   path: '/developer-tools/project-cleaner' },

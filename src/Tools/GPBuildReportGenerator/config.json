@@ -1,0 +1,6 @@
+{
+ "status_suffix": "wfapi/describe",
+ "stages": [
+  {"stage": "Build", "message": "UTs BUILD FAILURE", "log_suffix": "artifact/UTs-build.log", "label": "UT Failed"}
+ ]
+}

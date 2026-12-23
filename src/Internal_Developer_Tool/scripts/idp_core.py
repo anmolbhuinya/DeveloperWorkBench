@@ -14158,62 +14158,87 @@ def create_flask_app():
                 hist(pid, status=st)
                 if st in ("passed", "completed"): return finish("done", f"GP #{pid} {st} - nothing to fix")
                 if st == "cancelled": return finish("stopped", f"GP #{pid} was cancelled")
-                # 2. failed: is it the Sonar quality gate?
-                if str(P.get("run_sonar", "")).lower() != "yes": return finish("stopped", f"GP #{pid} failed; Sonar was not enabled so it is not a Sonar issue")
-                sj = call("GET", f"/api/tools/gp-run/projects/{pid}/status?app={e['app']}", timeout=120)
-                q = _pq(_up(sj.get("sonar_url", "")).query)
-                comp, pr = (q.get("id") or [""])[0], (q.get("pullRequest") or [""])[0]
-                if not comp or not pr: return finish("stopped", f"GP #{pid} failed; no Sonar analysis found, not treated as a Sonar issue")
-                _auto_gp_upd(eid, state="analysing", pid=pid, log=f"GP #{pid} failed - checking Sonar PR {pr}")
-                g = {}
-                for attempt in range(1, 4):         # Sonar / its gateway is flaky: retry the report before giving up
-                    try: g = call("POST", "/api/project-management/sonar-report/generate", json={"component": comp, "pull_request": pr}, timeout=1000)
-                    except Exception as ex: g = {"ok": False, "error": str(ex)}
-                    if g.get("ok") or stopped(): break
-                    _auto_gp_upd(eid, log=f"Sonar report attempt {attempt}/3 failed: {g.get('error')}")
-                    if attempt < 3: _tm.sleep(60)
-                if not g.get("ok"): return finish("error", "Sonar report failed after 3 attempts: " + str(g.get("error")))
-                v = call("GET", "/api/project-management/sonar-report/view/" + g["path"], timeout=120)
-                if not v.get("ok"): return finish("error", "Sonar report unreadable: " + str(v.get("error")))
-                if str(v.get("qg_status", "")).upper() not in ("ERROR", "FAILED", "FAIL"):
-                    return finish("stopped", f"GP #{pid} failed but the Sonar quality gate passed - not a Sonar issue")
-                if int(e.get("retriggers", 0)) >= int(e.get("max_retriggers", 1)):
-                    return finish("stopped", f"Sonar issue persists after {e.get('retriggers', 0)} retrigger(s) - max reached")
-                ok, why = repo_ok(e)
-                if not ok: return finish("stopped", "Not fixing: " + why)
-                # 3. fix issues, then coverage, then commit + push
-                issues = [i for i in (v.get("issues") or []) if str(i.get("Resolved", "")).upper() != "YES"]
-                conds = v.get("conditions") or []
-                cov_bad = next((c for c in conds if not c.get("ok") and "coverage" in str(c.get("metric", "")).lower()), None)
-                last = None
-                if issues:
-                    _auto_gp_upd(eid, state="fixing", log=f"Fixing {len(issues)} Sonar issue(s)")
-                    r = call("POST", "/api/project-management/sonar-report/ai-resolve-all/" + g["path"], json={"app_name": e["app"], "issues": issues})
-                    if not r.get("ok"): return finish("error", "AI fix failed to start: " + str(r.get("error")))
-                    j = wait_job(r["job_id"]); last = r["job_id"]
-                    if not j or j.get("status") != "done": return finish("error", "AI issue fix did not finish cleanly")
-                if cov_bad:
-                    _auto_gp_upd(eid, state="fixing", log=f"Raising coverage (now {v.get('coverage')}%)")
-                    r = call("POST", "/api/project-management/sonar-report/ai-coverage/" + g["path"],
-                             json={"app_name": e["app"], "coverage": v.get("coverage"), "requirement": cov_bad.get("threshold") or 90})
-                    if not r.get("ok"): return finish("error", "AI coverage failed to start: " + str(r.get("error")))
-                    j = wait_job(r["job_id"]); last = r["job_id"]
-                    if not j or j.get("status") != "done": return finish("error", "AI coverage job did not finish cleanly")
-                if not last: return finish("stopped", "Quality gate failed but there are no issues or coverage gap to fix automatically")
-                if stopped(): return
-                _auto_gp_upd(eid, state="pushing", log="Committing and pushing")
-                pu = call("POST", f"/api/project-management/sonar-report/ai-push/{last}", json={})
-                if not pu.get("ok"): return finish("error", "Push failed: " + str(pu.get("error")) + " " + str(pu.get("output", ""))[-300:])
-                hist(pid, fixed=True, fix=f"{len(issues)} issue(s)" + (" + coverage" if cov_bad else "") if issues else "coverage")
+                # 2a. failed: is it a UT failure (Build stage message of the GP build)?
+                ut_fixed = False
+                if e.get("on_ut"):
+                    try: ua = _gpbr_analyse(row.get("jenkins_url") or "")
+                    except Exception as ex: ua = {"ok": False, "error": str(ex)}
+                    if ua.get("ok") and ua.get("ut_failed") and (ua.get("ut") or {}).get("result") == "failed":
+                        _auto_gp_upd(eid, state="analysing", pid=pid, log=f"GP #{pid} failed - UT failure: {ua['ut'].get('summary') or 'see UT log'}")
+                        if int(e.get("retriggers", 0)) >= int(e.get("max_retriggers", 1)):
+                            return finish("stopped", f"UT failure persists after {e.get('retriggers', 0)} retrigger(s) - max reached")
+                        ok, why = repo_ok(e)
+                        if not ok: return finish("stopped", "Not fixing: " + why)
+                        _auto_gp_upd(eid, state="fixing", log="Fixing failed UTs with AI")
+                        r = call("POST", "/api/tools/gp-build-report/fix", json={"url": row.get("jenkins_url"), "app": e["app"]})
+                        if not r.get("ok"): return finish("error", "AI UT fix failed to start: " + str(r.get("error")))
+                        j = wait_job(r["job_id"])
+                        if not j or j.get("status") != "done": return finish("error", "AI UT fix did not finish cleanly")
+                        if stopped(): return
+                        _auto_gp_upd(eid, state="pushing", log="Committing and pushing")
+                        pu = call("POST", f"/api/project-management/sonar-report/ai-push/{r['job_id']}", json={"what": "UTs fixed"})
+                        if not pu.get("ok"): return finish("error", "Push failed: " + str(pu.get("error")) + " " + str(pu.get("output", ""))[-300:])
+                        hist(pid, fixed=True, fix="UTs", kind="ut")
+                        ut_fixed = True
+                    elif not e.get("on_sonar", True):
+                        return finish("stopped", f"GP #{pid} failed but it is not a UT failure")
+                if not ut_fixed:
+                    # 2. failed: is it the Sonar quality gate?
+                    if str(P.get("run_sonar", "")).lower() != "yes": return finish("stopped", f"GP #{pid} failed; Sonar was not enabled so it is not a Sonar issue")
+                    sj = call("GET", f"/api/tools/gp-run/projects/{pid}/status?app={e['app']}", timeout=120)
+                    q = _pq(_up(sj.get("sonar_url", "")).query)
+                    comp, pr = (q.get("id") or [""])[0], (q.get("pullRequest") or [""])[0]
+                    if not comp or not pr: return finish("stopped", f"GP #{pid} failed; no Sonar analysis found, not treated as a Sonar issue")
+                    _auto_gp_upd(eid, state="analysing", pid=pid, log=f"GP #{pid} failed - checking Sonar PR {pr}")
+                    g = {}
+                    for attempt in range(1, 4):         # Sonar / its gateway is flaky: retry the report before giving up
+                        try: g = call("POST", "/api/project-management/sonar-report/generate", json={"component": comp, "pull_request": pr}, timeout=1000)
+                        except Exception as ex: g = {"ok": False, "error": str(ex)}
+                        if g.get("ok") or stopped(): break
+                        _auto_gp_upd(eid, log=f"Sonar report attempt {attempt}/3 failed: {g.get('error')}")
+                        if attempt < 3: _tm.sleep(60)
+                    if not g.get("ok"): return finish("error", "Sonar report failed after 3 attempts: " + str(g.get("error")))
+                    v = call("GET", "/api/project-management/sonar-report/view/" + g["path"], timeout=120)
+                    if not v.get("ok"): return finish("error", "Sonar report unreadable: " + str(v.get("error")))
+                    if str(v.get("qg_status", "")).upper() not in ("ERROR", "FAILED", "FAIL"):
+                        return finish("stopped", f"GP #{pid} failed but the Sonar quality gate passed - not a Sonar issue")
+                    if int(e.get("retriggers", 0)) >= int(e.get("max_retriggers", 1)):
+                        return finish("stopped", f"Sonar issue persists after {e.get('retriggers', 0)} retrigger(s) - max reached")
+                    ok, why = repo_ok(e)
+                    if not ok: return finish("stopped", "Not fixing: " + why)
+                    # 3. fix issues, then coverage, then commit + push
+                    issues = [i for i in (v.get("issues") or []) if str(i.get("Resolved", "")).upper() != "YES"]
+                    conds = v.get("conditions") or []
+                    cov_bad = next((c for c in conds if not c.get("ok") and "coverage" in str(c.get("metric", "")).lower()), None)
+                    last = None
+                    if issues:
+                        _auto_gp_upd(eid, state="fixing", log=f"Fixing {len(issues)} Sonar issue(s)")
+                        r = call("POST", "/api/project-management/sonar-report/ai-resolve-all/" + g["path"], json={"app_name": e["app"], "issues": issues})
+                        if not r.get("ok"): return finish("error", "AI fix failed to start: " + str(r.get("error")))
+                        j = wait_job(r["job_id"]); last = r["job_id"]
+                        if not j or j.get("status") != "done": return finish("error", "AI issue fix did not finish cleanly")
+                    if cov_bad:
+                        _auto_gp_upd(eid, state="fixing", log=f"Raising coverage (now {v.get('coverage')}%)")
+                        r = call("POST", "/api/project-management/sonar-report/ai-coverage/" + g["path"],
+                                 json={"app_name": e["app"], "coverage": v.get("coverage"), "requirement": cov_bad.get("threshold") or 90})
+                        if not r.get("ok"): return finish("error", "AI coverage failed to start: " + str(r.get("error")))
+                        j = wait_job(r["job_id"]); last = r["job_id"]
+                        if not j or j.get("status") != "done": return finish("error", "AI coverage job did not finish cleanly")
+                    if not last: return finish("stopped", "Quality gate failed but there are no issues or coverage gap to fix automatically")
+                    if stopped(): return
+                    _auto_gp_upd(eid, state="pushing", log="Committing and pushing")
+                    pu = call("POST", f"/api/project-management/sonar-report/ai-push/{last}", json={})
+                    if not pu.get("ok"): return finish("error", "Push failed: " + str(pu.get("error")) + " " + str(pu.get("output", ""))[-300:])
+                    hist(pid, fixed=True, fix=f"{len(issues)} issue(s)" + (" + coverage" if cov_bad else "") if issues else "coverage")
                 # 4. make sure the branch is right and clean, then trigger GP again
                 # countdown before the next run - the user can cancel it from the GP project row
                 delay = int(e.get("delay_s", 60))
-                _auto_gp_upd(eid, state="countdown", retrigger_at=_tm.time() + delay, log=f"Sonar fixes pushed - next GP run in {delay}s (cancel from the project row)")
+                _auto_gp_upd(eid, state="countdown", retrigger_at=_tm.time() + delay, log=f"{'UT' if ut_fixed else 'Sonar'} fixes pushed - next GP run in {delay}s (cancel from the project row)")
                 while _tm.time() < ent().get("retrigger_at", 0) and ent().get("state") == "countdown": _tm.sleep(1)
                 if ent().get("state") != "countdown": return
                 ok, why = repo_ok(e)
                 if not ok: return finish("stopped", "Not retriggering: " + why)
-                body = {**P, "auto_retrigger": False}
+                body = {**P, "auto_retrigger": False, "auto_retrigger_ut": False}
                 t = call("POST", "/api/tools/gp-run/trigger", json=body, timeout=60)
                 if not t.get("ok"): return finish("error", "Retrigger failed: " + str(t.get("error")))
                 n = int(e.get("retriggers", 0)) + 1
@@ -14234,7 +14259,8 @@ def create_flask_app():
         try:
             with _auto_gp_lock:
                 d = _auto_gp_all()
-                d[run_id] = {"id": run_id, "app": data.get("app", "Payor"), "params": {k: v for k, v in data.items() if k not in ("auto_retrigger", "max_retriggers")},
+                d[run_id] = {"id": run_id, "app": data.get("app", "Payor"), "params": {k: v for k, v in data.items() if k not in ("auto_retrigger", "auto_retrigger_ut", "max_retriggers")},
+                             "on_sonar": bool(data.get("auto_retrigger")), "on_ut": bool(data.get("auto_retrigger_ut")),
                              "max_retriggers": max(0, min(10, int(data.get("max_retriggers") or 1))), "retriggers": 0, "base_pid": base_pid,
                              "state": "waiting", "cycle_started": _tm.time(), "created": _tm.time(), "log": []}
                 GP_ROOT.mkdir(parents=True, exist_ok=True)
@@ -14293,7 +14319,7 @@ def create_flask_app():
         cmd = [_sys.executable, "-c", _GP_LAUNCHER, str(codef),
                _sys.executable, str(GP_ROOT / "scripts" / "gprun_tool.py")] + _gp_args[1:]
         _env = {**_os2.environ, "PYTHONUNBUFFERED": "1"}
-        _auto_bp = _GP_PROJECTS_MAXPID(data.get("app", "Payor"), data.get("feature_branch", "")) if data.get("auto_retrigger") else 0
+        _auto_bp = _GP_PROJECTS_MAXPID(data.get("app", "Payor"), data.get("feature_branch", "")) if (data.get("auto_retrigger") or data.get("auto_retrigger_ut")) else 0
         try:
             with open(logf, "wb") as lh:
                 proc = _sp.Popen(
@@ -14304,7 +14330,7 @@ def create_flask_app():
             return jsonify({"ok": False, "error": str(e)}), 500
         _gp_run_save({"run_id": run_id, "pid": proc.pid, "app": data.get("app", "Payor"),
                       "status": "running", "returncode": None, "created": _tm.time()})
-        if data.get("auto_retrigger"):
+        if data.get("auto_retrigger") or data.get("auto_retrigger_ut"):
             _auto_gp_register(data, run_id, _auto_bp)
         return jsonify({"ok": True, "run_id": run_id, "pid": proc.pid})
 
@@ -39166,7 +39192,7 @@ sys.exit(out.channel.recv_exit_status())
         ticket = str((request.get_json() or {}).get("ticket") or follow.get("ticket") or "").strip()
         if not ticket:
             return jsonify({"ok": False, "error": "Ticket ID not found in the branch name"})
-        what = "Increased Unit Test Coverage" if follow["kind"] == "coverage" else "Fixed Sonar Issues"
+        what = str((request.get_json() or {}).get("what") or "").strip() or ("Increased Unit Test Coverage" if follow["kind"] == "coverage" else "Fixed Sonar Issues")
         msg = f"{ticket}: {what}"
         log = []
         for args in (["add", "-A"], ["commit", "-m", msg], ["push"]):
@@ -40101,6 +40127,116 @@ sys.exit(out.channel.recv_exit_status())
         if lines and lines[0].startswith("# "): title = lines[0][2:].strip()
         return jsonify({"ok": True, "status": job.get("status"), "title": title, "body": body, "full": text.strip()})
 
+    # ── Tools > GP Build Report: build-stage status (wfapi/describe) of a GP build and the UT build log ──
+    _GPBR_DIR = Path(__file__).parent.parent.parent / "Tools" / "GPBuildReportGenerator"
+    _GPBR_DEFAULTS = {"status_suffix": "wfapi/describe", "stages": [{"stage": "Build", "message": "UTs BUILD FAILURE", "log_suffix": "artifact/UTs-build.log", "label": "UT Failed"}]}
+    _gpbr_cache = {}
+
+    def _gpbr_cfg():
+        import json as _j
+        d = {"status_suffix": _GPBR_DEFAULTS["status_suffix"], "stages": [dict(x) for x in _GPBR_DEFAULTS["stages"]]}
+        try: d.update(_j.loads((_GPBR_DIR / "config.json").read_text(encoding="utf-8")))
+        except Exception: pass
+        return d
+
+    @app.route("/api/tools/gp-build-report/config", methods=["GET", "POST"])
+    def api_gpbr_config():
+        import json as _j
+        if request.method == "POST":
+            b = request.get_json() or {}
+            d = _gpbr_cfg()
+            if "status_suffix" in b: d["status_suffix"] = str(b["status_suffix"] or "").strip() or _GPBR_DEFAULTS["status_suffix"]
+            if "stages" in b:
+                d["stages"] = [{"stage": str(x.get("stage") or "").strip(), "message": str(x.get("message") or "").strip(),
+                                "log_suffix": str(x.get("log_suffix") or "").strip(), "label": str(x.get("label") or "").strip() or "UT Failed"}
+                               for x in (b["stages"] or []) if str(x.get("stage") or "").strip()]
+            _GPBR_DIR.mkdir(parents=True, exist_ok=True)
+            (_GPBR_DIR / "config.json").write_text(_j.dumps(d, indent=1), encoding="utf-8")
+            _gpbr_cache.clear()
+        return jsonify({"ok": True, **_gpbr_cfg()})
+
+    def _gpbr_parse_log(log):
+        """UT build log -> passed / failed, the surefire summary and the Results block."""
+        import re as _re
+        t = _re.sub(r"\x1b\[[0-9;]*m", "", log or "")
+        lines = t.splitlines()
+        res = _re.findall(r"BUILD (SUCCESS|FAILURE)", t)
+        out = {"result": "passed" if res and res[-1] == "SUCCESS" else "failed" if res else "unknown", "summary": "", "results": "", "errors": ""}
+        summ = [i for i, l in enumerate(lines) if _re.match(r"^\[\w+\]\s+Tests run: \d+, Failures: \d+, Errors: \d+, Skipped: \d+\s*$", l)]
+        if summ: out["summary"] = _re.sub(r"^\[\w+\]\s+", "", lines[summ[-1]]).strip()
+        ri = [i for i, l in enumerate(lines) if _re.match(r"^\[\w+\]\s+Results:\s*$", l)]
+        if ri:
+            a = ri[-1]; b = next((i for i in summ if i > a), None)
+            out["results"] = "\n".join(lines[a:(b + 1) if b is not None else a + 60]).strip()
+        if out["result"] == "failed" and not out["results"]:
+            out["errors"] = "\n".join([l for l in lines if "[ERROR]" in l][:60])
+        return out
+
+    def _gpbr_analyse(url, with_log=True):
+        """Status of the configured stages of a GP build; for a matched failure stage also the parsed log."""
+        import json as _j
+        base = _gpit_base(url)
+        cfg = _gpbr_cfg()
+        if not base.startswith("http"): return {"ok": False, "error": "Enter the GP job URL, e.g. http://host/job/apache/job/payor-end-to-end/1332"}
+        try: r = _gpit_get(base, cfg["status_suffix"])
+        except Exception as e: return {"ok": False, "error": f"Could not reach Jenkins: {e}"}
+        if r.status_code in (401, 403): return {"ok": False, "error": "Jenkins authentication failed - check jenkins_username / jenkins_api_token in secrets.xlsx."}
+        if r.status_code != 200: return {"ok": False, "error": f"Jenkins returned HTTP {r.status_code} for {base}/{cfg['status_suffix'].lstrip('/')}"}
+        try: j = r.json()
+        except Exception: return {"ok": False, "error": "Jenkins did not return JSON - check the build status path."}
+        stages = [{"name": x.get("name"), "status": x.get("status"), "message": ((x.get("error") or {}).get("message") or ""), "ms": x.get("durationMillis")} for x in (j.get("stages") or [])]
+        top = str((j.get("error") or {}).get("message") or "")
+        res = {"ok": True, "url": base, "status": j.get("status"), "stages": stages, "message": top, "ut_failed": False, "ut": None, "failures": []}
+        for rule in cfg["stages"]:
+            st = next((x for x in stages if str(x["name"]).strip().lower() == rule["stage"].lower()), None)
+            if not st: continue
+            txt = (st["message"] + " " + (top if str(st.get("status")).upper() in ("FAILED", "FAILURE", "ABORTED") else "")).lower()
+            hit = bool(rule["message"]) and rule["message"].lower() in txt
+            res["failures"].append({"stage": st["name"], "status": st["status"], "message": st["message"], "matched": hit, "label": rule.get("label") or "UT Failed", "log_suffix": rule.get("log_suffix")})
+            if hit and not res["ut_failed"]:
+                res["ut_failed"] = True; res["ut"] = {"stage": st["name"], "message": rule["message"], "label": rule.get("label") or "UT Failed"}
+                if rule.get("log_suffix"):
+                    lu = base + "/" + rule["log_suffix"].lstrip("/")
+                    res["ut"]["log_url"] = lu
+                    if with_log:
+                        try:
+                            lr = _gpit_get(base, rule["log_suffix"])
+                            res["ut"].update(_gpbr_parse_log(lr.text) if lr.status_code == 200 else {"result": "unknown", "summary": "", "results": "", "errors": f"UT log not available (HTTP {lr.status_code})"})
+                        except Exception as e:
+                            res["ut"].update({"result": "unknown", "summary": "", "results": "", "errors": f"UT log not reachable: {e}"})
+        return res
+
+    @app.route("/api/tools/gp-build-report/report", methods=["POST"])
+    def api_gpbr_report():
+        return jsonify(_gpbr_analyse((request.get_json() or {}).get("url")))
+
+    @app.route("/api/tools/gp-build-report/status", methods=["GET"])
+    def api_gpbr_status():
+        base = _gpit_base(request.args.get("url"))
+        if base in _gpbr_cache: return jsonify(_gpbr_cache[base])
+        a = _gpbr_analyse(base, with_log=False)
+        out = {"ok": a.get("ok", False), "available": bool(a.get("ok")), "ut_failed": bool(a.get("ut_failed")), "label": (a.get("ut") or {}).get("label", ""),
+               "build": next((f["status"] for f in a.get("failures", [])), "")}
+        if a.get("ok") and request.args.get("terminal") == "1": _gpbr_cache[base] = out
+        return jsonify(out)
+
+    def _gpbr_prompt(a):
+        u = a.get("ut") or {}
+        return ("The Unit Tests (UTs) of the GP (Jenkins) build failed. Fix them.\n\n"
+                f"Build: {a['url']}\nUT build log: {u.get('log_url', '')}\n{u.get('summary', '')}\n\n{u.get('results') or u.get('errors') or ''}\n\n"
+                "Analyse each failing test and the code it covers. Decide whether the production code or the test is wrong and apply the minimum change needed "
+                "to make the failing tests pass without breaking other tests. Run the failing tests with Maven from the project to confirm they pass. "
+                "Do not commit or push. Summarise what you changed when done.")
+
+    @app.route("/api/tools/gp-build-report/fix", methods=["POST"])
+    def api_gpbr_fix():
+        b = request.get_json() or {}
+        a = _gpbr_analyse(b.get("url"))
+        if not a.get("ok"): return jsonify(a)
+        if not a.get("ut_failed") or (a["ut"].get("result") != "failed"): return jsonify({"ok": False, "error": "This build has no failed UTs to fix."})
+        app_name = str(b.get("app") or "Payor")
+        return _start_ai_job(f"{app_name}/ut_{abs(hash(a['url'])) % 10**8}", app_name, _gpbr_prompt(a), [], "fix", "fixing failed UTs")
+
     # ── Tools > GP IT Report: failed ITs of a GP (Jenkins) build, with local / remote re-run ──
     _GPIT_DIR = Path(__file__).parent.parent.parent / "Tools" / "GPITReportGenerator"
     _GPIT_DEFAULTS = {"report_suffix": "/testReport/api/json", "app": "Payor", "scope": "local", "module": "", "vm_ip": ""}
