@@ -1,8 +1,10 @@
 import { useState, useEffect, useRef, useMemo } from 'react'
 import { useSearchParams } from 'react-router-dom'
+import CategorizationEditor, { classify } from './GpItCategorization'
 
 const JOB_API = '/api/project-management/sonar-report'
 const sel = { fontSize: 12, padding: '4px 8px', borderRadius: 6, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text)' }
+const jget0 = async (p, body) => { try { return await (await fetch(p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json() } catch { return {} } }
 const key = f => `${f.cls}#${f.name}`
 const simple = c => (c || '').split('.').pop()
 const C = { pass: '#4caf50', same: '#ff9800', diff: '#ab47bc', fail: '#e53935', mute: 'var(--text-muted)' }
@@ -86,6 +88,12 @@ export default function GpItReportPage() {
   const [reg, setReg] = useState(null)       // { 'Class#method': { status, error } } of the regression build
   const [regErr, setRegErr] = useState('')
   const [tab, setTab] = useState('all')
+  const [catz, setCatz] = useState(null)      // { rules, catalogue, rules_default, catalogue_default }
+  const [openC, setOpenC] = useState({})
+  const [conflict, setConflict] = useState(null)   // { kind: 'run'|'open', active, target?, payload? } - another GP IT report is running
+  const [act, setAct] = useState({ active: [], pending: [] })
+  const [catCfg, setCatCfg] = useState(false)      // rules / catalogue configuration inside the Categorized tab
+  useEffect(() => { fetch('/api/tools/gp-it-report/categorization').then(r => r.json()).then(d => d.ok && setCatz(d)).catch(() => {}) }, [])
   async function loadReg(u) {
     const t = (u ?? regUrl).trim(); setRegErr('')
     localStorage.setItem('gpit.reg', t)
@@ -146,8 +154,15 @@ export default function GpItReportPage() {
 
   const saveCfg = n => { setCfg(n); fetch('/api/tools/gp-it-report/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(n) }).catch(() => {}) }
 
-  async function load(u) {
+  const jget = async p => { try { return await (await fetch(p)).json() } catch { return {} } }
+  const pollAct = async () => { const d = await jget(`/api/tools/gp-it-report/active?url=${encodeURIComponent(repUrl)}`); if (d.ok) setAct({ active: d.active || [], pending: d.pending || [] }) }
+  useEffect(() => { pollAct(); const id = setInterval(pollAct, 4000); return () => clearInterval(id) }, [repUrl])   // eslint-disable-line
+  async function load(u, force) {
     const target = (u || url).trim(); if (!target) return
+    if (!force) {
+      const d = await jget(`/api/tools/gp-it-report/active?url=${encodeURIComponent(target)}`)
+      if (d.ok && d.others?.length) { setConflict({ kind: 'open', target, active: d.others, pending: d.pending || [] }); return }
+    }
     setBusy(true); setErr(''); setRep(null); setSelKey(null); setResults({}); setBatch({}); setFollow(true)
     try {
       const d = await (await fetch('/api/tools/gp-it-report/report', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: target }) })).json()
@@ -176,8 +191,29 @@ export default function GpItReportPage() {
     if (!items.every(i => i.module)) { setErr('Choose a fallback module in the configuration first.'); return }
     setErr(''); setFollow(true)
     const d = await (await fetch('/api/tools/gp-it-report/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: repUrl, app: cfg.app, scope, vm_ip: cfg.vm_ip, items }) })).json()
+    if (d.conflict) { setConflict({ kind: 'run', active: d.active, pending: d.pending || [], payload: { url: repUrl, app: cfg.app, scope, vm_ip: cfg.vm_ip, items } }); return }
     if (!d.ok) setErr(d.error || 'Could not start'); else { setBatch({ state: 'running' }); pull(); setTimeout(pull, 1200) }
   }
+  // user's decision on a request that collides with a running GP IT report: enqueue it or cancel it - either way show the running report
+  async function resolveConflict(enqueue) {
+    const c = conflict; setConflict(null); if (!c) return
+    const running = c.active[0]
+    if (enqueue) {
+      let payload = c.payload
+      if (c.kind === 'open') {
+        const rp = await (await fetch('/api/tools/gp-it-report/report', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: c.target }) })).json()
+        if (!rp.ok) { setErr(rp.error || 'Could not read the report to enqueue'); return }
+        const lc = await jget0('/api/tools/gp-it-report/locate', { app: cfg.app, classes: [...new Set(rp.failed.map(f => f.cls))] })
+        const items = rp.failed.filter(f => !lc.modules || lc.modules[f.cls]).map(f => ({ key: key(f), cls: f.cls, method: f.name, module: (lc.modules && lc.modules[f.cls]) || cfg.module || modules[0] || '' }))
+        if (!items.length) { setErr('Nothing to enqueue - no failed IT of that report exists locally.'); return }
+        payload = { url: rp.url, app: cfg.app, scope, vm_ip: cfg.vm_ip, items }
+      }
+      const d = await jget0('/api/tools/gp-it-report/run', { ...payload, enqueue: true })
+      if (!d.ok) { setErr(d.error || 'Could not enqueue'); return }
+    }
+    setUrl(running.url); load(running.url, true); pollAct()
+  }
+  async function cancelPending(id) { await jget0('/api/tools/gp-it-report/pending/cancel', { id }); pollAct() }
   const abort = async () => { await fetch('/api/tools/gp-it-report/abort', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: repUrl }) }); pull() }
   const clickRow = k => { setSelKey(k); setFollow(k === curKey) }
 
@@ -202,12 +238,32 @@ export default function GpItReportPage() {
     return [...m.entries()].sort((a, b) => b[1].length - a[1].length)
   }, [failed, results, scope, mods, gmode])   // eslint-disable-line
 
+  // categorize every failed IT with the rules; rule order = priority
+  const categorized = useMemo(() => {
+    if (!catz) return []
+    const rules = catz.rules.rules || [], rcs = catz.catalogue.rootCauses || []
+    const by = new Map()
+    failed.forEach(f => {
+      const r = R(key(f)), rg = regOf(f)
+      const L = r?.state === 'passed' ? 'PASS' : r?.state === 'failed' ? 'FAIL' : null
+      const Rg = rg === undefined || rg === null ? null : rg.status === 'failed' ? 'FAIL' : rg.status === 'passed' ? 'PASS' : null
+      const ctx = { R: Rg, G: 'FAIL', L, msg: { R: rg?.error || '', G: firstLine(f), L: r?.reason || '' }, text: [f.error, (f.stack || '').slice(0, 3000), r?.reason, rg?.error].join('\n') }
+      const c = classify(ctx, rules, rcs)
+      const k = c.rule ? c.index : 9999
+      if (!by.has(k)) by.set(k, { rule: c.rule, index: k, items: [] })
+      by.get(k).items.push({ f, c })
+    })
+    return [...by.values()].sort((a, b) => a.index - b.index)
+  }, [catz, failed, results, scope, reg])   // eslint-disable-line
+
+  const catOf = useMemo(() => { const m = {}; categorized.forEach(g => g.items.forEach(i => { m[key(i.f)] = g.rule ? g.rule.category : 'Uncategorized' })); return m }, [categorized])
   const exportRows = () => failed.map(f => {
     const L = results[`local|${key(f)}`], Rm = results[`remote|${key(f)}`]
     const o = outcome(f)
     return { class: f.cls, method: f.name, module: mods ? mods[f.cls] || '(absent)' : '', gp_failure: `GP: ${firstLine(f)}`, regression: regLine(f),
       local: L?.state || '', local_time: fmtMs(L?.ms), local_failure: L?.reason ? `Local: ${L.reason}` : '',
-      remote: Rm?.state || '', remote_time: fmtMs(Rm?.ms), remote_failure: Rm?.reason ? `Remote: ${Rm.reason}` : '', outcome: OUT[o][0] }
+      remote: Rm?.state || '', remote_time: fmtMs(Rm?.ms), remote_failure: Rm?.reason ? `Remote: ${Rm.reason}` : '', outcome: OUT[o][0],
+      group_reason: groupKey(f), category: catOf[key(f)] || '', group_outcome: o === 'passed' ? 'Passed' : o === 'same' ? 'Failed - same reason as GP' : o === 'diff' ? 'Failed - different reason' : o === 'absent' ? 'Absent locally' : o === 'aborted' ? 'Aborted' : 'Not run yet' }
   })
   async function exportReport(fmt) {
     if (fmt === 'html') {
@@ -281,6 +337,29 @@ export default function GpItReportPage() {
           </div>
         )}
       </div>
+      {(act.active.length > 0 || act.pending.length > 0) && (
+        <div className="card" style={{ marginBottom: 12, fontSize: 12, borderLeft: '4px solid #ff9800' }}>
+          {act.active.map(a => <div key={a.url}>⏳ <b>Running</b> GP IT report <a href="#r" onClick={e => { e.preventDefault(); setUrl(a.url); load(a.url, true) }}>{a.url}</a> on {a.scope}{a.vm_ip ? ` (${a.vm_ip})` : ''} - {a.total - a.remaining} of {a.total} done{a.current ? `, now ${simple(a.current.split('#')[0])}#${a.current.split('#')[1]}` : ''}</div>)}
+          {act.pending.map(p => <div key={p.id} style={{ marginTop: 4 }}>🕒 <b>Queued</b> <a href="#r" onClick={e => { e.preventDefault(); setUrl(p.url); load(p.url, true) }}>{p.url}</a> - {p.items.length} IT{p.items.length === 1 ? '' : 's'} on {p.scope}
+            <button className="btn btn-sm" style={{ marginLeft: 8, color: C.fail, borderColor: C.fail }} onClick={() => cancelPending(p.id)}>✕ Cancel queued request</button></div>)}
+        </div>
+      )}
+      {conflict && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.5)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          <div className="card" style={{ maxWidth: 620, width: '92%', fontSize: 13 }}>
+            <h3 style={{ marginTop: 0 }}>A GP IT Report is already running</h3>
+            {conflict.active.map(a => <div key={a.url} style={{ marginBottom: 6 }}><div className="mono" style={{ wordBreak: 'break-all' }}>{a.url}</div>
+              <div style={{ color: C.mute }}>{a.app} on {a.scope}{a.vm_ip ? ` (${a.vm_ip})` : ''} - {a.total - a.remaining} of {a.total} ITs done, {a.remaining} remaining{a.current ? `; now running ${simple(a.current.split('#')[0])}#${a.current.split('#')[1]}` : ''}</div></div>)}
+            {conflict.pending.length > 0 && <div style={{ color: C.mute, marginBottom: 6 }}>{conflict.pending.length} request(s) already queued.</div>}
+            <div style={{ margin: '8px 0' }}>New request: <span className="mono" style={{ wordBreak: 'break-all' }}>{conflict.kind === 'open' ? conflict.target : conflict.payload.url}</span>{conflict.kind === 'run' ? ` - run ${conflict.payload.items.length} IT(s) on ${conflict.payload.scope}` : ' - run all its failed ITs'}</div>
+            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+              <button className="btn" onClick={() => resolveConflict(false)}>Cancel request</button>
+              <button className="btn btn-primary" onClick={() => resolveConflict(true)}>Enqueue after the running report</button>
+            </div>
+            <div style={{ fontSize: 11, color: C.mute, marginTop: 6 }}>Either way the running report is shown next. A queued request can be cancelled from the banner.</div>
+          </div>
+        </div>
+      )}
       {err && <div className="alert alert-error">{err}</div>}
       {rep && (
         <>
@@ -307,15 +386,57 @@ export default function GpItReportPage() {
           {!failed.length ? <div className="card">No failed ITs in this build.</div> : (
             <>
               <div style={{ display: 'flex', gap: 4, marginBottom: 10, borderBottom: '1px solid var(--border)' }}>
-                {[['all', 'All Failed ITs'], ['groups', 'Grouped Failed ITs']].map(([id, label]) => (
+                {[['all', 'All Failed ITs'], ['groups', 'Grouped Failed ITs'], ['cat', 'Categorized Failed ITs']].map(([id, label]) => (
                   <button key={id} onClick={() => setTab(id)} style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '6px 14px', fontSize: 13, color: 'var(--text)',
                     fontWeight: tab === id ? 700 : 400, borderBottom: tab === id ? '2px solid var(--primary, #58a6ff)' : '2px solid transparent' }}>{label}</button>
                 ))}
               </div>
               <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
-                <div style={{ width: tab === 'all' ? 480 : 560, flexShrink: 0 }}>
+                {tab === 'cat' && catCfg && catz && <div style={{ flex: 1, minWidth: 0 }}>
+                  <button className="btn btn-sm" style={{ marginBottom: 8 }} onClick={() => setCatCfg(false)}>← Back to categorized ITs</button>
+                  <CategorizationEditor data={catz} onSaved={d => setCatz(d)} /></div>}
+                {!(tab === 'cat' && catCfg) && <div style={{ width: tab === 'all' ? 480 : 560, flexShrink: 0 }}>
                 {tab === 'all' && <div className="card" style={{ maxHeight: '70vh', overflow: 'auto', padding: 0 }}>
                   {shown.length ? shown.map(f => <Row key={key(f)} f={f} />) : <div style={{ padding: 12, color: C.mute }}>No ITs match the filter.</div>}
+                </div>}
+                {tab === 'cat' && <div className="card" style={{ maxHeight: '70vh', overflow: 'auto' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
+                    <button className="btn btn-sm" title="Categorization rules and root cause catalogue" onClick={() => setCatCfg(true)}>⚙</button>
+                    {running
+                      ? <button className="btn btn-sm" style={{ color: C.fail, borderColor: C.fail }} onClick={abort}>■ Abort</button>
+                      : <button className="btn btn-sm btn-primary" onClick={() => runItems(failed)}>▶ Run all ({scope})</button>}
+                  </div>
+                  <div style={{ fontSize: 12, color: C.mute, marginBottom: 8 }}>Ordered by rule priority (⚙ to change). An IT moves to its new category once it has been run. Rules use GP, Regression{reg ? '' : ' (add a regression URL)'} and the {scope} run result{categorized.some(g => g.items.some(i => i.c.provisional)) ? ' - ITs not yet run / without regression data are provisional.' : '.'}</div>
+                  {categorized.map(g => {
+                    const gid = String(g.index), open = openC[gid] !== false
+                    const oc = g.items.map(i => outcome(i.f)), nRun = oc.filter(o => o === 'running').length, nPend = oc.filter(o => o === 'queued' || o === 'running').length, nDone = oc.filter(o => ['passed', 'same', 'diff'].includes(o)).length
+                    return (
+                      <div key={gid} style={{ border: nRun ? '2px solid #ff9800' : '1px solid var(--border)', background: nRun ? 'rgba(255,152,0,0.10)' : undefined, borderRadius: 8, marginBottom: 8 }}>
+                        <div onClick={() => setOpenC(o => ({ ...o, [gid]: !open }))} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '7px 10px', cursor: 'pointer', flexWrap: 'wrap' }}>
+                          <span>{open ? '▾' : '▸'}</span>
+                          <span style={{ fontSize: 11, fontWeight: 700, minWidth: 26, textAlign: 'center', borderRadius: 10, border: '1px solid var(--border)' }}>{g.rule ? g.index + 1 : '?'}</span>
+                          <span style={{ flex: '1 1 240px', minWidth: 0, fontSize: 12, fontWeight: 600, wordBreak: 'break-word' }}>{g.rule ? g.rule.category : 'Uncategorized (no rule matches)'}</span>
+                          <span style={{ fontSize: 12 }}>{g.items.length} IT{g.items.length === 1 ? '' : 's'}</span>
+                          {nRun > 0 && <span style={{ fontSize: 12, color: '#ff9800', fontWeight: 600 }}>⏳ running</span>}
+                          {(nPend > 0 || nDone > 0) && <span style={{ fontSize: 12, color: nPend ? '#ff9800' : C.mute }}>{nPend > 0 ? `${nPend} pending` : 'none pending'}{nDone > 0 ? ` · ${nDone} executed` : ''}</span>}
+                          <button className="btn btn-sm" style={{ flexShrink: 0 }} disabled={running} onClick={e => { e.stopPropagation(); runItems(g.items.map(i => i.f)) }}>▶ Run category ({scope})</button>
+                        </div>
+                        {open && g.rule && <div style={{ padding: '0 12px 8px', fontSize: 11, color: C.mute }}>
+                          <div><b>Potential root causes:</b> {(g.rule.potentialRootCauses || []).join(' · ')}</div>
+                          <div><b>Recommended remediation:</b> {(g.rule.recommendedRemediation || []).join(' · ')}</div>
+                        </div>}
+                        {open && g.items.map(({ f, c }) => (
+                          <div key={key(f)}>
+                            <Row f={f} />
+                            <div style={{ padding: '0 12px 6px 14px', fontSize: 11 }}>
+                              {c.provisional && <span style={{ color: '#ff9800' }}>provisional - </span>}
+                              {c.causes.length ? <>Likely: {c.causes.slice(0, 3).map(x => <span key={x.rc.id} title={`Matched: ${x.pats.join(', ')}\n${(x.rc.remediation || []).join('\n')}`} style={{ marginRight: 8, color: '#7e57c2' }}>{x.rc.id} {x.rc.category}</span>)}</> : <span style={{ color: C.mute }}>no root cause pattern matched - needs investigation</span>}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )
+                  })}
                 </div>}
                 {tab === 'groups' && <div className="card" style={{ maxHeight: '70vh', overflow: 'auto' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8, flexWrap: 'wrap' }}>
@@ -341,8 +462,8 @@ export default function GpItReportPage() {
                     )
                   })}
                 </div>}
-                </div>
-                <div className="card" style={{ flex: 1, minWidth: 0 }}>
+                </div>}
+                <div className="card" style={{ flex: 1, minWidth: 0, display: tab === 'cat' && catCfg ? 'none' : undefined }}>
                   {cur && (
                     <>
                       <div style={{ fontWeight: 600, wordBreak: 'break-all' }}>{cur.cls}</div>

@@ -1,0 +1,284 @@
+{
+ "version": "1.0.0",
+ "matchingGuidance": {
+  "patternMatching": "Case-insensitive substring matching on exception type and normalized error message. Patterns are indicators, not proof.",
+  "ranking": "Use rule applicability and matching patterns to suggest candidates; never claim confirmed root cause without additional evidence.",
+  "noMatch": "Return unknown/needs investigation; do not force a category."
+ },
+ "rootCauses": [
+  {
+   "id": "RC001",
+   "category": "Database Schema Mismatch",
+   "exceptionOrMessagePatterns": [
+    "ORA-00904",
+    "ORA-00942"
+   ],
+   "potentialCauses": [
+    "Column or table missing",
+    "Incorrect schema selected",
+    "Migration not applied"
+   ],
+   "remediation": [
+    "Compare schema objects and current_schema",
+    "Verify migration history",
+    "Correct SQL or apply approved migration"
+   ]
+  },
+  {
+   "id": "RC002",
+   "category": "Code Regression",
+   "exceptionOrMessagePatterns": [
+    "NullPointerException",
+    "IndexOutOfBoundsException"
+   ],
+   "potentialCauses": [
+    "New null-handling defect",
+    "Changed business logic",
+    "Invalid collection indexing"
+   ],
+   "remediation": [
+    "Compare Git diff and failing stack trace",
+    "Reproduce on current commit",
+    "Fix code and rerun IT"
+   ]
+  },
+  {
+   "id": "RC003",
+   "category": "Test Data Issue",
+   "exceptionOrMessagePatterns": [
+    "ORA-00001",
+    "ORA-02291",
+    "ORA-02292",
+    "ORA-01400"
+   ],
+   "potentialCauses": [
+    "Duplicate records",
+    "Missing parent rows",
+    "Unexpected null values",
+    "Incomplete cleanup"
+   ],
+   "remediation": [
+    "Inspect seed data and constraints",
+    "Isolate test fixtures",
+    "Correct data setup or cleanup"
+   ]
+  },
+  {
+   "id": "RC004",
+   "category": "Transaction / Locking Issue",
+   "exceptionOrMessagePatterns": [
+    "ORA-00060",
+    "ORA-00054"
+   ],
+   "potentialCauses": [
+    "Deadlock",
+    "Lock contention",
+    "Inconsistent transaction order"
+   ],
+   "remediation": [
+    "Inspect Oracle deadlock trace",
+    "Compare concurrent transactions",
+    "Correct lock ordering and transaction scope"
+   ]
+  },
+  {
+   "id": "RC005",
+   "category": "Stale Build Artifacts",
+   "exceptionOrMessagePatterns": [
+    "NoSuchMethodError",
+    "ClassNotFoundException"
+   ],
+   "potentialCauses": [
+    "Old JAR deployed",
+    "Compiled classes do not match source"
+   ],
+   "remediation": [
+    "Compare artifact checksums and Git SHAs",
+    "Rebuild and redeploy verified artifact"
+   ]
+  },
+  {
+   "id": "RC006",
+   "category": "Dependency Mismatch",
+   "exceptionOrMessagePatterns": [
+    "NoSuchMethodError",
+    "NoClassDefFoundError",
+    "ClassNotFoundException"
+   ],
+   "potentialCauses": [
+    "Conflicting transitive dependencies",
+    "Different runtime classpath"
+   ],
+   "remediation": [
+    "Compare Maven dependency:tree outputs",
+    "Align dependency versions and runtime classpath"
+   ]
+  },
+  {
+   "id": "RC007",
+   "category": "Configuration Drift",
+   "exceptionOrMessagePatterns": [
+    "missing property",
+    "Could not resolve placeholder",
+    "Invalid configuration"
+   ],
+   "potentialCauses": [
+    "Different application properties",
+    "Missing environment variable",
+    "Different active Spring profile"
+   ],
+   "remediation": [
+    "Compare effective configuration without exposing secrets",
+    "Align environment variables and profiles"
+   ]
+  },
+  {
+   "id": "RC008",
+   "category": "External Service Failure",
+   "exceptionOrMessagePatterns": [
+    "HTTP 502",
+    "HTTP 503",
+    "Connection refused",
+    "ConnectException"
+   ],
+   "potentialCauses": [
+    "Dependent service unavailable",
+    "Proxy or DNS failure",
+    "Incorrect endpoint"
+   ],
+   "remediation": [
+    "Check service health and endpoints",
+    "Inspect network and proxy logs",
+    "Restore dependency or correct endpoint"
+   ]
+  },
+  {
+   "id": "RC009",
+   "category": "Timing / Race Condition",
+   "exceptionOrMessagePatterns": [
+    "TimeoutException",
+    "Awaitility",
+    "timed out"
+   ],
+   "potentialCauses": [
+    "Async processing delay",
+    "Race condition",
+    "Insufficient synchronization"
+   ],
+   "remediation": [
+    "Inspect event timing and thread logs",
+    "Reproduce with repeated runs",
+    "Fix synchronization or condition-based waiting"
+   ]
+  },
+  {
+   "id": "RC010",
+   "category": "Test Order Dependency",
+   "exceptionOrMessagePatterns": [
+    "fails only in suite",
+    "shared state"
+   ],
+   "potentialCauses": [
+    "Shared mutable state",
+    "Leaked database records",
+    "Incomplete teardown"
+   ],
+   "remediation": [
+    "Run IT alone and in suite",
+    "Randomize order to isolate dependency",
+    "Remove shared state and improve teardown"
+   ]
+  },
+  {
+   "id": "RC011",
+   "category": "Resource Exhaustion",
+   "exceptionOrMessagePatterns": [
+    "OutOfMemoryError",
+    "too many connections",
+    "connection pool exhausted"
+   ],
+   "potentialCauses": [
+    "Memory pressure",
+    "Connection leak",
+    "Thread pool starvation"
+   ],
+   "remediation": [
+    "Inspect heap, threads and connection pool metrics",
+    "Fix leaks",
+    "Right-size resources after measuring"
+   ]
+  },
+  {
+   "id": "RC012",
+   "category": "Test Assertion Defect",
+   "exceptionOrMessagePatterns": [
+    "AssertionError",
+    "expected:",
+    "but was:"
+   ],
+   "potentialCauses": [
+    "Outdated expected result",
+    "Incorrect assertion",
+    "Legitimate business rule change"
+   ],
+   "remediation": [
+    "Compare expected and actual with requirements",
+    "Update test only when behavior is approved"
+   ]
+  },
+  {
+   "id": "RC013",
+   "category": "Test Data Collision",
+   "exceptionOrMessagePatterns": [
+    "ORA-00001",
+    "duplicate key"
+   ],
+   "potentialCauses": [
+    "Parallel tests reuse identifiers",
+    "Nonunique generated IDs"
+   ],
+   "remediation": [
+    "Inspect test IDs and concurrency",
+    "Generate unique identifiers",
+    "Isolate fixtures per test"
+   ]
+  },
+  {
+   "id": "RC014",
+   "category": "Environment-Specific Code Path",
+   "exceptionOrMessagePatterns": [
+    "feature flag",
+    "profile",
+    "conditional bean"
+   ],
+   "potentialCauses": [
+    "Different feature flags",
+    "Different active profiles",
+    "Environment-dependent branching"
+   ],
+   "remediation": [
+    "Compare effective flags and profiles",
+    "Exercise both branches",
+    "Align intended configuration"
+   ]
+  },
+  {
+   "id": "RC015",
+   "category": "Incorrect Test Version",
+   "exceptionOrMessagePatterns": [
+    "NoSuchMethodError",
+    "test not found"
+   ],
+   "potentialCauses": [
+    "Different test source revisions",
+    "Stale test class",
+    "Wrong module artifact"
+   ],
+   "remediation": [
+    "Compare test source Git SHAs",
+    "Check compiled test artifacts",
+    "Rebuild the correct test version"
+   ]
+  }
+ ]
+}
