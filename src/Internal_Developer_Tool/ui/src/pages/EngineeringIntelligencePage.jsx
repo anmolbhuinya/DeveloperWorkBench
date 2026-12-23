@@ -443,6 +443,62 @@ function PkgTree({ packages, value, onPick }) {
   )
 }
 
+// IT(s) generated in Reproduction Analysis, with their methods: run the class or one method here, or open it in the application's IT tab and come back
+function ItRunner({ itemKey, typ, stage, label, tick = 0 }) {
+  const loc = useLocation()
+  const itUrl = `${API}/item/${encodeURIComponent(typ)}/${itemKey}`
+  const [its, setIts] = useState([])                           // ITs generated for this work item (with their @Test methods)
+  const [runs, setRuns] = useState({})                         // 'fqcn#method' | 'fqcn' -> { job, status, out }
+  const loadIts = () => api(`${itUrl}/its`).then(r => setIts(r.ok ? r.items : []))
+  useEffect(() => { loadIts() }, [itemKey, tick])
+  useEffect(() => {
+    const live = Object.entries(runs).filter(([, v]) => v.status === 'running')
+    if (!live.length) return
+    const id = setInterval(async () => {
+      for (const [k, v] of live) {
+        const d = await api(`/api/project-management/sonar-report/ai-job/${v.job}`)
+        if (d.ok) setRuns(r => ({ ...r, [k]: { ...r[k], status: d.status, out: (d.output || '').slice(-6000) } }))
+      }
+    }, 3000)
+    return () => clearInterval(id)
+  }, [runs])
+  const runIt = async (e, method) => {
+    const k = e.fqcn + (method ? '#' + method : '')
+    setRuns(r => ({ ...r, [k]: { status: 'starting', out: '' } }))
+    const d = await api(`/api/it/local/${e.app}/run`, 'POST', { module: e.module, cls: e.cls, method: method || '', auto_module: true })
+    setRuns(r => ({ ...r, [k]: d.ok ? { job: d.job_id, status: 'running', out: '' } : { status: 'error', out: d.error || 'Could not start' } }))
+  }
+  const openInApp = e => nav2(`/local-app/${e.app}`, { state: { openTab: 'it', itClass: e.fqcn, from: 'ei', returnTo: loc.pathname, openStage: stage, backLabel: `${itemKey} · ${label}` } })
+  const runBadge = k => { const v = runs[k]; if (!v) return null; const ok = v.status === 'done' && /BUILD SUCCESS/.test(v.out || ''); return <span style={{ fontSize: 11, color: v.status === 'running' || v.status === 'starting' ? '#ff9800' : ok ? '#2e7d32' : '#c62828' }}>{v.status === 'running' || v.status === 'starting' ? '⏳ running…' : ok ? '✔ passed' : '✖ ' + (v.status === 'done' ? 'failed' : v.status)}</span> }
+  return (
+    <>
+      {its.length > 0 && (
+        <div style={{ border: '1px solid var(--border)', borderRadius: 6, padding: 8, margin: '8px 0' }}>
+          <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>Generated integration tests (from Reproduction Analysis)</div>
+          {its.map(e => (
+            <div key={e.fqcn} style={{ marginBottom: 8 }}>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 12 }}>
+                <b style={{ wordBreak: 'break-all' }}>{e.fqcn}</b><span style={{ color: 'var(--text-muted)' }}>module {e.module}</span>
+                {!e.exists && <span style={{ color: '#c62828' }}>file not found</span>}
+                <span style={{ flex: 1 }} />
+                {runBadge(e.fqcn)}
+                <button className="btn btn-sm" disabled={!e.exists || runs[e.fqcn]?.status === 'running'} onClick={() => runIt(e)} title="Run the whole class locally">▶ Run class</button>
+                <button className="btn btn-sm" disabled={!e.exists} onClick={() => openInApp(e)} title="Open it in the application's IT tab; the Back button there returns to this stage">Open in App › IT ↗</button>
+              </div>
+              {e.methods.map(m => (
+                <div key={m} style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12, padding: '2px 0 2px 18px' }}>
+                  <code style={{ flex: 1, wordBreak: 'break-all' }}>{m}</code>{runBadge(e.fqcn + '#' + m)}
+                  <button className="btn btn-sm" disabled={runs[e.fqcn + '#' + m]?.status === 'running'} onClick={() => runIt(e, m)} title="Run only this method locally">▶ Run method</button>
+                </div>))}
+              {e.exists && e.methods.length === 0 && <div style={{ fontSize: 12, color: 'var(--text-muted)', paddingLeft: 18 }}>No @Test method found in the class.</div>}
+              {Object.entries(runs).filter(([k, v]) => (k === e.fqcn || k.startsWith(e.fqcn + '#')) && v.out).slice(-1).map(([k, v]) => (
+                <pre key={k} style={{ margin: '4px 0 0 18px', maxHeight: 200, overflow: 'auto', fontSize: 11, background: 'var(--surface2)', padding: 6, borderRadius: 4, whiteSpace: 'pre-wrap' }}>{k + '\n' + v.out}</pre>))}
+            </div>))}
+        </div>)}
+    </>
+  )
+}
+
 // Steps to reproduce (bug_reproduction_steps.xlsx in the reproduction stage folder): populate from the JIRA description and / or edit by hand
 function ReproSteps({ itemKey, typ }) {
   const loc = useLocation()
@@ -450,6 +506,7 @@ function ReproSteps({ itemKey, typ }) {
   const [steps, setSteps] = useState(null)
   const [msg, setMsg] = useState('')
   const [busy, setBusy] = useState(false)
+  const [itTick, setItTick] = useState(0)
   const [it, setIt] = useState(null)                               // Generate IT: { modules, packages, module, pkg, cls, busy, msg, ok, prompt }
   const itUrl = `${API}/item/${encodeURIComponent(typ)}/${itemKey}`
   const setItF = p => setIt(v => ({ ...v, ...p }))
@@ -468,31 +525,8 @@ function ReproSteps({ itemKey, typ }) {
     setItF({ busy: true, msg: 'AI is writing the integration test - this can take a few minutes…', ok: false, prompt: '' })
     const r = await api(`${itUrl}/generate-it`, 'POST', { module: it.module, package: it.auto ? '' : it.pkg, class_name: it.cls, auto: !!it.auto })
     setItF({ busy: false, ok: r.ok, msg: r.ok ? `Created ${r.fqcn} - ${r.file}` : r.error, prompt: r.prompt || '', fqcn: r.ok ? r.fqcn : '', app: r.ok ? r.application : '' })
-    if (r.ok) loadIts()
+    if (r.ok) setItTick(n => n + 1)
   }
-  const [its, setIts] = useState([])                           // ITs generated for this work item (with their @Test methods)
-  const [runs, setRuns] = useState({})                         // 'fqcn#method' | 'fqcn' -> { job, status, out }
-  const loadIts = () => api(`${itUrl}/its`).then(r => setIts(r.ok ? r.items : []))
-  useEffect(() => { loadIts() }, [itemKey])
-  useEffect(() => {
-    const live = Object.entries(runs).filter(([, v]) => v.status === 'running')
-    if (!live.length) return
-    const id = setInterval(async () => {
-      for (const [k, v] of live) {
-        const d = await api(`/api/project-management/sonar-report/ai-job/${v.job}`)
-        if (d.ok) setRuns(r => ({ ...r, [k]: { ...r[k], status: d.status, out: (d.output || '').slice(-6000) } }))
-      }
-    }, 3000)
-    return () => clearInterval(id)
-  }, [runs])
-  const runIt = async (e, method) => {
-    const k = e.fqcn + (method ? '#' + method : '')
-    setRuns(r => ({ ...r, [k]: { status: 'starting', out: '' } }))
-    const d = await api(`/api/it/local/${e.app}/run`, 'POST', { module: e.module, cls: e.cls, method: method || '', auto_module: true })
-    setRuns(r => ({ ...r, [k]: d.ok ? { job: d.job_id, status: 'running', out: '' } : { status: 'error', out: d.error || 'Could not start' } }))
-  }
-  const openInApp = e => nav2(`/local-app/${e.app}`, { state: { openTab: 'it', itClass: e.fqcn, from: 'ei', returnTo: loc.pathname, openStage: 'reproduction', backLabel: `${itemKey} · Reproduction Analysis` } })
-  const runBadge = k => { const v = runs[k]; if (!v) return null; const ok = v.status === 'done' && /BUILD SUCCESS/.test(v.out || ''); return <span style={{ fontSize: 11, color: v.status === 'running' || v.status === 'starting' ? '#ff9800' : ok ? '#2e7d32' : '#c62828' }}>{v.status === 'running' || v.status === 'starting' ? '⏳ running…' : ok ? '✔ passed' : '✖ ' + (v.status === 'done' ? 'failed' : v.status)}</span> }
   useEffect(() => { api(url).then(r => setSteps(r.ok ? r.steps : [])) }, [itemKey])
   const save = async next => { setSteps(next); const r = await api(url, 'PUT', { steps: next }); if (!r.ok) setMsg(r.error) }
   const fromJira = async () => {
@@ -528,29 +562,7 @@ function ReproSteps({ itemKey, typ }) {
             onClick={() => nav2(`/local-app/${it.app}`, { state: { openTab: 'it', itClass: it.fqcn, from: 'ei', returnTo: loc.pathname, openStage: 'reproduction', backLabel: `${itemKey} · Reproduction Analysis` } })}>▶ Execute in App › IT</button>}
           {it.prompt && <textarea readOnly value={it.prompt} rows={5} style={{ ...field, width: '100%', marginTop: 6 }} title="Prompt - paste it into your AI tool manually" />}
         </div>)}
-      {its.length > 0 && (
-        <div style={{ border: '1px solid var(--border)', borderRadius: 6, padding: 8, marginBottom: 8 }}>
-          <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>Generated integration tests</div>
-          {its.map(e => (
-            <div key={e.fqcn} style={{ marginBottom: 8 }}>
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 12 }}>
-                <b style={{ wordBreak: 'break-all' }}>{e.fqcn}</b><span style={{ color: 'var(--text-muted)' }}>module {e.module}</span>
-                {!e.exists && <span style={{ color: '#c62828' }}>file not found</span>}
-                <span style={{ flex: 1 }} />
-                {runBadge(e.fqcn)}
-                <button className="btn btn-sm" disabled={!e.exists || runs[e.fqcn]?.status === 'running'} onClick={() => runIt(e)} title="Run the whole class locally">▶ Run class</button>
-                <button className="btn btn-sm" disabled={!e.exists} onClick={() => openInApp(e)} title="Open it in the application's IT tab; the Back button there returns to this stage">Open in App › IT ↗</button>
-              </div>
-              {e.methods.map(m => (
-                <div key={m} style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12, padding: '2px 0 2px 18px' }}>
-                  <code style={{ flex: 1, wordBreak: 'break-all' }}>{m}</code>{runBadge(e.fqcn + '#' + m)}
-                  <button className="btn btn-sm" disabled={runs[e.fqcn + '#' + m]?.status === 'running'} onClick={() => runIt(e, m)} title="Run only this method locally">▶ Run method</button>
-                </div>))}
-              {e.exists && e.methods.length === 0 && <div style={{ fontSize: 12, color: 'var(--text-muted)', paddingLeft: 18 }}>No @Test method found in the class.</div>}
-              {Object.entries(runs).filter(([k, v]) => (k === e.fqcn || k.startsWith(e.fqcn + '#')) && v.out).slice(-1).map(([k, v]) => (
-                <pre key={k} style={{ margin: '4px 0 0 18px', maxHeight: 200, overflow: 'auto', fontSize: 11, background: 'var(--surface2)', padding: 6, borderRadius: 4, whiteSpace: 'pre-wrap' }}>{k + '\n' + v.out}</pre>))}
-            </div>))}
-        </div>)}
+      <ItRunner itemKey={itemKey} typ={typ} stage="reproduction" label="Reproduction Analysis" tick={itTick} />
       {steps === null ? <span className="spinner" style={{ width: 12, height: 12, borderWidth: 1.5 }} /> : steps.length === 0 ? <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>No steps yet - populate from JIRA or add them manually.</div> :
         steps.map((t, i) => (
           <div key={i} style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 4 }}>
@@ -559,6 +571,102 @@ function ReproSteps({ itemKey, typ }) {
             <button className="btn btn-sm" style={{ ...small, color: '#c62828' }} onClick={() => save(steps.filter((_, j) => j !== i))}>Delete</button>
           </div>))}
       {msg && <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>{msg}</div>}
+    </div>
+  )
+}
+
+// P6Spy (SQL log) and AppMap (recording) switches of the work item's application
+function ObsToggles({ itemKey, typ }) {
+  const [app, setApp] = useState('')
+  const [st, setSt] = useState({ p6: null, am: null })
+  const [msg, setMsg] = useState('')
+  const load = a => Promise.all([api(`/api/local-app/${a}/p6spy/settings`), api(`/api/local-app/${a}/appmap/settings`)]).then(([p, m]) => setSt({ p6: p.ok ? !!p.enabled : null, am: m.ok ? !!m.enabled : null }))
+  useEffect(() => { api(`${API}/item/${encodeURIComponent(typ)}/${itemKey}/rca`).then(r => { const a = (r.application || '').toLowerCase(); setApp(a); if (a) load(a) }) }, [itemKey])
+  const toggle = async (which, on) => {
+    setMsg(`${which === 'p6' ? 'P6Spy' : 'AppMap'}: applying…`)
+    const r = await api(`/api/local-app/${app}/${which === 'p6' ? 'p6spy' : 'appmap'}/settings`, 'POST', { enabled: on })
+    setMsg(r.ok ? (r.message || (which === 'am' && r.server_restart_needed ? 'AppMap is detached when the server restarts' : (which === 'p6' ? 'P6Spy' : 'AppMap') + (on ? ' turned on' : ' turned off'))) : r.error)
+    load(app)
+  }
+  if (!app) return null
+  return (
+    <div style={{ display: 'flex', gap: 16, alignItems: 'center', flexWrap: 'wrap', fontSize: 12, margin: '8px 0' }}>
+      <b>Observability ({app}):</b>
+      <label style={{ cursor: 'pointer' }}><input type="checkbox" disabled={st.p6 === null} checked={!!st.p6} onChange={e => toggle('p6', e.target.checked)} /> P6Spy (SQL log)</label>
+      <label style={{ cursor: 'pointer' }}><input type="checkbox" disabled={st.am === null} checked={!!st.am} onChange={e => toggle('am', e.target.checked)} /> AppMap (recording)</label>
+      {msg && <span style={{ color: 'var(--text-muted)' }}>{msg}</span>}
+    </div>
+  )
+}
+
+// Review PR: PR review comments, AI fix, re-run the generated IT, commit / push, execute GP
+function ReviewPanel({ itemKey, typ }) {
+  const loc = useLocation()
+  const url = `${API}/item/${encodeURIComponent(typ)}/${itemKey}`
+  const [d, setD] = useState(null), [busy, setBusy] = useState(false), [job, setJob] = useState(null), [msg, setMsg] = useState('')
+  const [onlyOpen, setOnlyOpen] = useState(true)
+  const load = () => { setBusy(true); api(`${url}/review`).then(r => { setD(r); setBusy(false) }) }
+  useEffect(() => { load() }, [itemKey])
+  useEffect(() => {
+    if (!job || job.status !== 'running') return
+    const id = setInterval(async () => { const r = await api(`/api/project-management/sonar-report/ai-job/${job.id}`); if (r.ok) setJob(j => ({ ...j, status: r.status, output: (r.output || '').slice(-8000) })) }, 3000)
+    return () => clearInterval(id)
+  }, [job?.id, job?.status])
+  const comments = d?.comments || []
+  const shown = comments.filter(c => !onlyOpen || !c.resolved)
+  const fix = async () => {
+    setMsg('')
+    const r = await api(`${url}/review/fix`, 'POST', { comments: shown })
+    if (!r.ok) { setMsg(r.error || 'Could not start'); return }
+    setJob({ id: r.job_id, status: 'running', output: '' })
+  }
+  const push = async () => {
+    const r = await api(`/api/project-management/sonar-report/ai-push/${job.id}`, 'POST', { what: 'Review comments fixed' })
+    setJob(j => ({ ...j, pushed: !!r.ok })); setMsg(r.ok ? `Pushed: ${r.message} (${r.branch})` : `Push failed: ${r.error || ''} ${r.output || ''}`)
+  }
+  const gp = async () => { const r = await api(`${url}/review/gp`, 'POST', {}); setMsg(r.ok ? `GP triggered (run ${r.run_id}) for ${d.branch} → ${d.pr.base}` : `GP failed: ${r.error}`) }
+  const box = { border: '1px solid var(--border)', borderLeft: '4px solid #6a1b9a', borderRadius: 8, padding: '10px 14px', margin: '12px 0', background: 'var(--surface)' }
+  return (
+    <div style={box}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 6 }}>
+        <b style={{ fontSize: 14 }}>🔎 Review PR</b>
+        {d?.pr && <a href={d.pr.html_url} target="_blank" rel="noreferrer" style={{ fontSize: 12 }}>PR #{d.pr.number} ↗</a>}
+        {d?.branch && <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>branch <code>{d.branch}</code>{d.pr ? ` → ${d.pr.base}` : ''}</span>}
+        <span style={{ flex: 1 }} />
+        <button className="btn btn-sm" onClick={load} disabled={busy}>{busy ? 'Loading…' : '↻ Reload'}</button>
+        {d?.pr && <button className="btn btn-sm" title="Open the comments in AI PR Review; Back returns here"
+          onClick={() => nav2(`/developer-tools/copilot-review?prUrl=${encodeURIComponent(d.pr.html_url)}&back=${encodeURIComponent(loc.pathname)}&backStage=review_pr&backLabel=${encodeURIComponent(itemKey + ' · Review PR')}`)}>Open in AI PR Review ↗</button>}
+      </div>
+      {d && !d.ok && <div className="alert alert-error" style={{ fontSize: 12 }}>{d.error}</div>}
+      {d?.ok && !d.pr && <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>No open pull request for branch <code>{d.branch}</code> yet - push the fix and create the PR first (Branch Management › Git Push / Pull Requests).</div>}
+      {d?.comments_error && <div style={{ fontSize: 12, color: '#c62828' }}>Review comments: {d.comments_error}</div>}
+      {d?.pr && (
+        <>
+          <div style={{ display: 'flex', gap: 10, alignItems: 'center', fontSize: 12, margin: '4px 0' }}>
+            <span>{comments.length} comment{comments.length === 1 ? '' : 's'} · {comments.filter(c => !c.resolved).length} open</span>
+            <label style={{ cursor: 'pointer' }}><input type="checkbox" checked={onlyOpen} onChange={e => setOnlyOpen(e.target.checked)} /> only unresolved</label>
+          </div>
+          <div style={{ maxHeight: 280, overflow: 'auto' }}>
+            {shown.map((c, i) => (
+              <div key={i} style={{ borderTop: '1px solid var(--border)', padding: '6px 4px', fontSize: 12, borderLeft: `3px solid ${c.resolved ? '#2e7d32' : '#e65100'}`, paddingLeft: 8 }}>
+                <div style={{ color: 'var(--text-muted)' }}><code>{c.path}</code>{c.line ? `:${c.line}` : ''} {c.author && `· ${c.author.replace(/\[bot\]$/, '')}`} {c.resolved && '· ✓ resolved'} {c.url && <a href={c.url} target="_blank" rel="noreferrer">GitHub ↗</a>}</div>
+                <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{c.body.slice(0, 900)}</div>
+              </div>))}
+            {shown.length === 0 && <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>No review comments to show.</div>}
+          </div>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 8 }}>
+            <button className="btn btn-sm btn-primary" disabled={!shown.length || job?.status === 'running'} onClick={fix}>{job?.status === 'running' ? 'AI is fixing…' : `🤖 Fix ${shown.length} comment${shown.length === 1 ? '' : 's'} with AI`}</button>
+            {job?.status === 'running' && <button className="btn btn-sm" onClick={() => api(`/api/project-management/sonar-report/ai-abort/${job.id}`, 'POST', {})}>■ Abort</button>}
+            <button className="btn btn-sm" disabled={job?.status !== 'done' || job?.pushed} onClick={push} title="git add, commit '<ticket>: Review comments fixed' and push to the origin branch">⬆ Commit &amp; push</button>
+            <button className="btn btn-sm" onClick={gp} title="Trigger GP for the branch → PR base, with the Local New GP Run defaults">▶ Execute GP</button>
+            {job && <span style={{ fontSize: 12, color: job.status === 'done' ? '#2e7d32' : job.status === 'running' ? '#ff9800' : '#c62828' }}>AI fix: {job.status}</span>}
+          </div>
+          {msg && <div style={{ fontSize: 12, marginTop: 6 }}>{msg}</div>}
+          {job?.output && <pre style={{ margin: '6px 0 0', maxHeight: 200, overflow: 'auto', fontSize: 11, background: 'var(--surface2)', padding: 6, borderRadius: 4, whiteSpace: 'pre-wrap' }}>{job.output}</pre>}
+        </>
+      )}
+      <div style={{ fontSize: 12, fontWeight: 600, marginTop: 10 }}>Re-run the IT after the fix</div>
+      <ItRunner itemKey={itemKey} typ={typ} stage="review_pr" label="Review PR" />
     </div>
   )
 }
@@ -1144,7 +1252,10 @@ function ItemWorkflow({ cfg, typeSlug, itemKey }) {
           {stage.clone && <ClonePanel d={d} itemKey={itemKey} typ={t.type} reload={() => api(`${API}/item/${t.type}/${itemKey}`).then(apply)} />}
           {stage.branching && <BranchPanel d={d} itemKey={itemKey} reload={() => api(`${API}/item/${t.type}/${itemKey}`).then(apply)} />}
           {stage.id === 'reproduction' && <ReproSteps itemKey={itemKey} typ={t.type} />}
+          {stage.id === 'root_cause' && <ObsToggles itemKey={itemKey} typ={t.type} />}
+          {stage.id === 'root_cause' && <ItRunner itemKey={itemKey} typ={t.type} stage="root_cause" label="Root Cause Analysis" />}
           {stage.id === 'root_cause' && <RcaPanel itemKey={itemKey} typ={t.type} />}
+          {stage.id === 'review_pr' && <ReviewPanel itemKey={itemKey} typ={t.type} />}
           {stage.id === 'fix_implementation' && t.type === 'Bug' && <FixPanel itemKey={itemKey} typ={t.type} />}
           <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 10, flexWrap: 'wrap' }}>
             <label style={{ fontSize: 12 }}>Status{' '}

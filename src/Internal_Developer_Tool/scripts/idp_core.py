@@ -29534,6 +29534,8 @@ done
         _ei_stage("fix_recommendation", "Fix Recommendation", "Recommended fix, alternatives and why this one."),
         _ei_stage("fix_implementation", "Fix Implementation", "Implement the fix; note branch, commits and PR. DWB loop: edit -> bpm <module> -st (build) -> dpm <module> (stop server, copy jar into the payor container, restart) -> wait for 'Server startup in' in claimserver.log -> lprt the failing test. Modules in restricted areas (AdjudicationEngine etc.) need approval first.",
                   ["Branch verified", "Module built with bpm", "Module deployed with dpm", "Server restarted and started cleanly", "Fix commit(s) noted"]),
+        _ei_stage("review_pr", "Review PR", "Review the pull request of the fix: read the review comments here or in AI PR Review, let the AI fix them, run the IT (or its methods) generated in Reproduction Analysis, then commit / push to the origin branch and execute GP.",
+                  ["PR review comments read", "Comments fixed", "IT / IT methods re-run", "Changes pushed to origin", "GP executed"]),
         _ei_stage("regression_risk", "Regression Risk Analysis", "What else the fix could break and what to re-test."),
         _ei_stage("validation_testing", "Validation Testing", "Tests proving the fix and guarding against regression. DWB: rerun the failing test and the regression/sibling tests with lprt against the redeployed server; check claimserver.log for new ERROR/Exception lines and p6spy for unexpected SQL.",
                   ["Failing test now passes", "Sibling / regression tests pass", "No new errors in server log", "p6spy SQL checked", "Run output saved"]),
@@ -29554,7 +29556,7 @@ done
             "task_understanding", "scope_analysis", "dependency", "implementation_breakdown", "development", "unit_testing", "validation", "completion_review"]},
         {"id": "bug_investigation", "name": "Bug Investigation & Fix", "type": "Bug", "builtin": True, "stages": [
             "bug_classification", "reproduction", "evidence_collection", "code_impact", "similar_bugs", "root_cause", "fix_recommendation",
-            "fix_implementation", "regression_risk", "validation_testing", "closure_summary"]},
+            "fix_implementation", "review_pr", "regression_risk", "validation_testing", "closure_summary"]},
     ]
 
     def _ei_read(name, default):
@@ -29587,6 +29589,11 @@ done
             if _stale:
                 _fresh = {b_["id"]: b_ for b_ in _EI_STAGES if b_["id"] in _dwb_bug_ids}
                 stages = [_fresh[s_["id"]] if s_ in _stale else s_ for s_ in stages]; _ei_write("stages.json", stages)
+            if not any(s_["id"] == "review_pr" for s_ in stages):                         # "Review PR" stage after "Fix Implementation"
+                stages = stages + [next(s_ for s_ in _EI_STAGES if s_["id"] == "review_pr")]; _ei_write("stages.json", stages)
+            for w_ in wfs:
+                if w_["id"] == "bug_investigation" and "review_pr" not in w_["stages"] and "fix_implementation" in w_["stages"]:
+                    w_["stages"].insert(w_["stages"].index("fix_implementation") + 1, "review_pr"); _ei_write("workflows.json", wfs)
             if not any(s_["id"] == "implement_clone" for s_ in stages):
                 stages = stages + _EI_CLONE_STAGES; _ei_write("stages.json", stages)
             if not any(w["id"] == "general_work_item" for w in wfs):
@@ -30573,6 +30580,62 @@ done
         try: src = Path(path).read_text(encoding="utf-8", errors="replace")
         except Exception: return []
         return _ei_re.findall(r"@(?:Test|ParameterizedTest|RepeatedTest)\b(?:\([^)]*\))?(?:\s*@\w+(?:\([^)]*\))?)*\s*(?:public\s+|protected\s+|private\s+|static\s+|final\s+)*void\s+(\w+)\s*\(", src)
+
+    # ── Review PR stage: PR review comments of the fix branch, AI fix, GP ──
+    def _ei_review_pr(typ, key):
+        appn, proj = _ei_fix_repo(typ, key)
+        src = _gp_src(appn.lower())
+        branch = _ei_fix_branch(proj)
+        if not src or not branch: return appn, branch, None, None, "Local checkout / branch not found for " + appn
+        own, rp = _gp_repo(src)
+        pr, err = _gp_pr(own, rp, branch)
+        return appn, branch, (own, rp), pr, err
+
+    @app.route("/api/project-management/ei/item/<typ>/<key>/review", methods=["GET"])
+    def api_ei_review(typ, key):
+        d = _ei_fix_valid_item(typ, key)
+        if d is None: return jsonify({"ok": False, "error": "Unknown work item"}), 404
+        appn, branch, repo, pr, err = _ei_review_pr(typ, key)
+        if err: return jsonify({"ok": False, "error": err})
+        if not pr: return jsonify({"ok": True, "app": appn, "branch": branch, "pr": None, "comments": []})
+        comments, cerr = [], ""
+        try:
+            import requests as _rq_rv
+            r = _rq_rv.post(f"http://127.0.0.1:{int(_IDP_CFG.get('server_port', 5556))}/api/tools/copilot-review/fetch", json={"owner": repo[0], "repo": repo[1], "pr": str(pr["number"])}, timeout=90).json()
+            if r.get("ok"):
+                for fl in r.get("files") or []:
+                    for c in fl.get("comments") or []: comments.append({"path": fl.get("path") or c.get("path", ""), "line": c.get("line"), "body": c.get("body", ""), "resolved": bool(c.get("resolved")), "author": c.get("author", ""), "url": c.get("url", "")})
+            else: cerr = r.get("error", "")
+        except Exception as ex: cerr = str(ex)
+        return jsonify({"ok": True, "app": appn, "branch": branch, "pr": pr, "comments": comments, "comments_error": cerr})
+
+    @app.route("/api/project-management/ei/item/<typ>/<key>/review/fix", methods=["POST"])
+    def api_ei_review_fix(typ, key):
+        d = _ei_fix_valid_item(typ, key)
+        if d is None: return jsonify({"ok": False, "error": "Unknown work item"}), 404
+        b = request.get_json() or {}
+        appn, branch, repo, pr, err = _ei_review_pr(typ, key)
+        cs = [c for c in (b.get("comments") or []) if c.get("body")]
+        if not cs: return jsonify({"ok": False, "error": "No review comments to fix"})
+        lines = "\n".join(f"{i}. {c.get('path', '')}" + (f" (line {c['line']})" if c.get("line") else "") + f": {str(c['body'])[:1500]}" for i, c in enumerate(cs, 1))
+        prompt = (f"Address the following pull request review comments of {key.upper()} in the {appn} application (branch {branch}).\n\n{lines}\n\n"
+                  "For each comment, open the file, judge whether the comment is valid and apply the minimum change that resolves it without breaking existing behaviour. "
+                  "Do not commit, push or switch branch. Summarise what you changed for each comment, and say why when you did not change something.")
+        return _start_ai_job(f"{appn}/review_{key.upper()}", appn, prompt, [], "fix", f"fixing {len(cs)} PR review comment(s)")
+
+    @app.route("/api/project-management/ei/item/<typ>/<key>/review/gp", methods=["POST"])
+    def api_ei_review_gp(typ, key):
+        d = _ei_fix_valid_item(typ, key)
+        if d is None: return jsonify({"ok": False, "error": "Unknown work item"}), 404
+        appn, branch, repo, pr, err = _ei_review_pr(typ, key)
+        if not pr: return jsonify({"ok": False, "error": err or "No open pull request for the branch"})
+        import requests as _rq_g
+        gd = _gp_newrun_get("local", appn)
+        body = {"app": appn, "feature_branch": branch, "dest_branch": pr["base"], "auto_merge": "yes" if gd["auto_merge"] else "no", "run_sonar": "yes" if gd["run_sonar"] else "no",
+                "run_integration_test": "yes" if gd["run_integration_test"] else "no", "auto_retrigger": bool(gd["auto_retrigger"] and gd["run_sonar"]), "auto_retrigger_ut": bool(gd["auto_retrigger_ut"]),
+                "max_retriggers": gd["max_retriggers"], "integ_category": "", "integ_custom": "", "integ_groups": ""}
+        try: return jsonify(_rq_g.post(f"http://127.0.0.1:{int(_IDP_CFG.get('server_port', 5556))}/api/tools/gp-run/trigger", json=body, timeout=120).json())
+        except Exception as ex: return jsonify({"ok": False, "error": str(ex)})
 
     @app.route("/api/project-management/ei/item/<typ>/<key>/its", methods=["GET"])
     def api_ei_its(typ, key):

@@ -685,6 +685,10 @@ export default function CoPilotReviewPage() {
             View GitHub Copilot review comments for a Pull Request
           </div>
         </div>
+        {searchParams.get('back') && (
+          <button className="btn btn-sm" style={{ alignSelf: 'flex-start' }} onClick={() => navigate(searchParams.get('back'), { state: { openStage: searchParams.get('backStage') || undefined } })}>
+            ← Back{searchParams.get('backLabel') ? ` to ${searchParams.get('backLabel')}` : ''}
+          </button>)}
         {track && (
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10, padding: '6px 12px', border: '1px solid #ef6c00', borderRadius: 8, fontSize: 13, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
             <span style={{ color: '#ef6c00', fontWeight: 700 }}>⏱ Review time {String(Math.floor(elapsed / 3600))}:{String(Math.floor(elapsed / 60) % 60).padStart(2, '0')}:{String(elapsed % 60).padStart(2, '0')}</span>
