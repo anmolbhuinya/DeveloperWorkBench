@@ -30556,6 +30556,33 @@ done
             out["packages"] = sorted(p for p in pk if p and p != ".")
         return jsonify(out)
 
+    # ── Generated ITs of a work item (kept in <project>/reproduction/generated_its.json) ──
+    def _ei_its_file(typ, key): return _ei_stage_dir(_ei_dir(typ, key), "reproduction") / "generated_its.json"
+
+    def _ei_its_read(typ, key):
+        try: return _ei_json.loads(_ei_its_file(typ, key).read_text(encoding="utf-8"))
+        except Exception: return []
+
+    def _ei_its_add(typ, key, entry):
+        l = [e for e in _ei_its_read(typ, key) if e.get("fqcn") != entry["fqcn"]] + [entry]
+        try: _ei_its_file(typ, key).write_text(_ei_json.dumps(l, indent=1), encoding="utf-8")
+        except OSError: pass
+
+    def _ei_it_methods(path):
+        """Names of the @Test methods of a Java test class."""
+        try: src = Path(path).read_text(encoding="utf-8", errors="replace")
+        except Exception: return []
+        return _ei_re.findall(r"@(?:Test|ParameterizedTest|RepeatedTest)\b(?:\([^)]*\))?(?:\s*@\w+(?:\([^)]*\))?)*\s*(?:public\s+|protected\s+|private\s+|static\s+|final\s+)*void\s+(\w+)\s*\(", src)
+
+    @app.route("/api/project-management/ei/item/<typ>/<key>/its", methods=["GET"])
+    def api_ei_its(typ, key):
+        if typ not in [t["type"] for t in _ei_config()[0]] or not _EI_KEY.match(key): return jsonify({"ok": False, "error": "Unknown work item"}), 404
+        out = []
+        for e in _ei_its_read(typ, key):
+            ex = Path(e.get("file", "")).exists()
+            out.append({**e, "exists": ex, "methods": _ei_it_methods(e["file"]) if ex else []})
+        return jsonify({"ok": True, "items": out})
+
     @app.route("/api/project-management/ei/item/<typ>/<key>/generate-it", methods=["POST"])
     def api_ei_generate_it(typ, key):
         """Ask Rovo (acli rovodev run, rule 'Rovo Command' of the Reproduction Analysis stage) to write an IT for the ticket and save it in module/package."""
@@ -30623,7 +30650,8 @@ done
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(code.replace("\r\n", "\n"), encoding="utf-8")
         _it_index_cache.clear(); _it_changes_cache.clear()          # so App > IT lists the new class at once
-        return jsonify({"ok": True, "file": str(target), "fqcn": f"{pkg}.{cls}", "application": a})
+        _ei_its_add(typ, key, {"fqcn": f"{pkg}.{cls}", "cls": cls, "module": mod, "file": str(target), "app": a, "created": time.time()})
+        return jsonify({"ok": True, "file": str(target), "fqcn": f"{pkg}.{cls}", "application": a, "module": mod, "methods": _ei_it_methods(str(target))})
 
     # ── RCA with Claude: stage rules (workflow level: RCA Agent Command / RCA Prompt / RCA Application Info) can be overridden per work item ──
     def _ei_rca_file(d): return _ei_stage_dir(d, "root_cause") / "rca_settings.json"
@@ -30746,6 +30774,66 @@ done
             except Exception: pass
         m = _ei_re.search(r"\b([A-Z][A-Za-z0-9_]*Tests?)[#.]([a-z][A-Za-z0-9_]*)\b", txt)
         return f"{m.group(1)}#{m.group(2)}" if m else ""
+
+    def _ei_norm_tests(text):
+        """Any format of failing test(s) -> [{cls, fqcn, methods}]: Class#method, Class.method, pkg.Class#m1+m2, Class::method, 'Class m1 m2', one per line / comma / semicolon, a bare Class ..."""
+        out, last = [], None
+        for tok in _ei_re.split(r"[\s,;]+", str(text or "")):
+            tok = tok.strip().strip("`'\"()[]{}").replace("::", "#")
+            tok = _ei_re.sub(r"\(\)$", "", tok)
+            if not tok: continue
+            cls_part, meths = tok, []
+            if "#" in tok:
+                cls_part, m = tok.split("#", 1); meths = [x for x in _ei_re.split(r"[+&]", m) if x]
+            else:
+                parts = tok.split(".")
+                ci = next((i for i, p in enumerate(parts) if p[:1].isupper()), -1)
+                if ci < 0:
+                    if last is not None and _ei_re.match(r"^[a-z_$][\w$]*$", tok): last["methods"].append(tok)     # a bare method name after a class
+                    continue
+                cls_part = ".".join(parts[:ci + 1]); rest = parts[ci + 1:]
+                if rest and rest[0][:1].islower(): meths = rest[:1] if len(rest) == 1 else [".".join(rest)]
+                elif rest: continue
+            parts = cls_part.split(".")
+            ci = next((i for i, p in enumerate(parts) if p[:1].isupper()), len(parts) - 1)
+            simple = parts[ci]
+            if not _ei_re.match(r"^[A-Za-z_][\w$]*$", simple): continue
+            e = next((x for x in out if x["cls"] == simple), None)
+            if e is None: e = {"cls": simple, "fqcn": ".".join(parts[:ci + 1]) if ci > 0 else "", "methods": []}; out.append(e)
+            for m in meths:
+                if m not in e["methods"]: e["methods"].append(m)
+            last = e
+        return out
+
+    def _ei_test_spec(e): return (e["fqcn"] or e["cls"]) + ("#" + "+".join(e["methods"]) if e["methods"] else "")
+
+    def _ei_find_module(app, simple):
+        """Module of the local checkout that holds a test class ('' when not found)."""
+        try:
+            src = _it_srcdir(app)
+            if not src or not Path(src).exists(): return ""
+            cfg_mods, _p = _it_load("local", app)
+            for mods in (cfg_mods, sorted(d.name for d in Path(src).iterdir() if d.is_dir() and (d / "pom.xml").exists() and d.name not in cfg_mods)):
+                for c in _it_index(app, mods):
+                    if c["fqcn"].split(".")[-1] == simple: return c["module"]
+        except Exception: pass
+        return ""
+
+    def _ei_fix_fill(typ, key, d, cfg, appn):
+        """Failing test defaults: the IT generated in Reproduction Analysis (all its @Test methods), else the test named in the ticket; module auto-detected."""
+        if not cfg["test"]:
+            for e in reversed(_ei_its_read(typ, key)):
+                ms = _ei_it_methods(e["file"]) if Path(e.get("file", "")).exists() else []
+                if ms:
+                    cfg["test"] = f"{e['fqcn']}#{'+'.join(ms)}"
+                    if not cfg["test_module"]: cfg["test_module"] = e.get("module", "")
+                    break
+        if not cfg["test"]:
+            g = _ei_fix_guess_test(d)
+            if g: cfg["test"] = g
+        tests = _ei_norm_tests(cfg["test"])
+        if tests and not cfg["test_module"]: cfg["test_module"] = _ei_find_module(appn.lower(), tests[0]["cls"])
+        return tests
 
     _ei_fix_cache = {}
     _ei_fix_lock = _threading.Lock()
@@ -30892,9 +30980,14 @@ done
 
     def _ei_fix_start_validate(typ, key, cfg):
         sc = str(PAYOR_SCRIPTS)
-        mod = f" --module {cfg['test_module']}" if cfg["test_module"] else ""
         appn, proj = _ei_fix_repo(typ, key)
-        return _spawn_job("ei_fix", f"Set-Location '{sc}'; node local_regression.js {cfg['test']}{mod} --timeout 900", f"$ lprt {cfg['test']}{mod}\n\n",
+        specs = [(_ei_test_spec(e), e) for e in _ei_norm_tests(cfg["test"])] or [(cfg["test"], {"cls": ""})]
+        cmds, hdr = [], []
+        for spec, e in specs:                      # one lprt run per test class (several methods of a class run together: Class#m1+m2)
+            m = cfg["test_module"] or (_ei_find_module(appn.lower(), e["cls"]) if e.get("cls") else "")
+            mod = f" --module {m}" if m else ""
+            cmds.append(f"node local_regression.js '{spec}'{mod} --timeout 900"); hdr.append(f"$ lprt {spec}{mod}")
+        return _spawn_job("ei_fix", f"Set-Location '{sc}'; " + "; ".join(cmds), "\n".join(hdr) + "\n\n",
                           f"ei_fix/{typ}/{key.upper()}/validate", appn, f"Validate {key.upper()}", project=proj)
 
     def _ei_fix_view(j, tail=12000):
@@ -30928,16 +31021,14 @@ done
                 if k in b: cfg[k] = bool(b[k])
             _ei_fix_file(d).write_text(_ei_json.dumps(cfg, indent=1), encoding="utf-8")
         cfg = _ei_fix_cfg(d)
-        if not cfg["test"]:
-            g = _ei_fix_guess_test(d)
-            if g: cfg["test"] = g
         appn, proj = _ei_fix_repo(typ, key)
+        tests = _ei_fix_fill(typ, key, d, cfg, appn)
         quick = request.args.get("quick") in ("1", "true")          # instant first paint: settings + jobs; the git based part follows
         c_ = _ei_fix_cache.get(proj)
         branch = (_ei_fix_cache.get(("branch", proj)) or (0, ""))[1] if quick else _ei_fix_branch(proj)
         files, mods, deps = (c_[1] if c_ else ([], [], {})) if quick else _ei_fix_changes(proj)
         st = _EI_FIX_STATE.get(f"{typ}/{key.upper()}") or {}
-        return jsonify({"ok": True, "pending": quick and not c_, "settings": cfg, "application": appn, "repo": proj, "branch": branch, "files": files, "modules": mods, "dependents": deps,
+        return jsonify({"ok": True, "tests": [{**e, "spec": _ei_test_spec(e)} for e in tests], "pending": quick and not c_, "settings": cfg, "application": appn, "repo": proj, "branch": branch, "files": files, "modules": mods, "dependents": deps,
                         "restricted_hits": _ei_fix_restricted_hits(files, cfg["restricted"]),
                         "agent": _ei_fix_view(_ei_fix_job(typ, key, "agent")), "build": _ei_fix_view(_ei_fix_job(typ, key, "build")),
                         "validate": _ei_fix_view(_ei_fix_job(typ, key, "validate")), "autofix": {k: st.get(k) for k in ("running", "iteration", "max", "phase", "result", "log")} if st else None})
@@ -30954,8 +31045,8 @@ done
         b = request.get_json() or {}
         for k in ("test", "test_module"):
             if b.get(k): cfg[k] = str(b[k]).strip()
-        if not cfg["test"]: cfg["test"] = _ei_fix_guess_test(d)
         appn, proj = _ei_fix_repo(typ, key)
+        _ei_fix_fill(typ, key, d, cfg, appn)
         files, mods, deps = _ei_fix_changes(proj, fresh=True)
         hits = _ei_fix_restricted_hits(files, cfg["restricted"])
         sk = f"{typ}/{key.upper()}"

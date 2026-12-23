@@ -468,7 +468,31 @@ function ReproSteps({ itemKey, typ }) {
     setItF({ busy: true, msg: 'AI is writing the integration test - this can take a few minutes…', ok: false, prompt: '' })
     const r = await api(`${itUrl}/generate-it`, 'POST', { module: it.module, package: it.auto ? '' : it.pkg, class_name: it.cls, auto: !!it.auto })
     setItF({ busy: false, ok: r.ok, msg: r.ok ? `Created ${r.fqcn} - ${r.file}` : r.error, prompt: r.prompt || '', fqcn: r.ok ? r.fqcn : '', app: r.ok ? r.application : '' })
+    if (r.ok) loadIts()
   }
+  const [its, setIts] = useState([])                           // ITs generated for this work item (with their @Test methods)
+  const [runs, setRuns] = useState({})                         // 'fqcn#method' | 'fqcn' -> { job, status, out }
+  const loadIts = () => api(`${itUrl}/its`).then(r => setIts(r.ok ? r.items : []))
+  useEffect(() => { loadIts() }, [itemKey])
+  useEffect(() => {
+    const live = Object.entries(runs).filter(([, v]) => v.status === 'running')
+    if (!live.length) return
+    const id = setInterval(async () => {
+      for (const [k, v] of live) {
+        const d = await api(`/api/project-management/sonar-report/ai-job/${v.job}`)
+        if (d.ok) setRuns(r => ({ ...r, [k]: { ...r[k], status: d.status, out: (d.output || '').slice(-6000) } }))
+      }
+    }, 3000)
+    return () => clearInterval(id)
+  }, [runs])
+  const runIt = async (e, method) => {
+    const k = e.fqcn + (method ? '#' + method : '')
+    setRuns(r => ({ ...r, [k]: { status: 'starting', out: '' } }))
+    const d = await api(`/api/it/local/${e.app}/run`, 'POST', { module: e.module, cls: e.cls, method: method || '', auto_module: true })
+    setRuns(r => ({ ...r, [k]: d.ok ? { job: d.job_id, status: 'running', out: '' } : { status: 'error', out: d.error || 'Could not start' } }))
+  }
+  const openInApp = e => nav2(`/local-app/${e.app}`, { state: { openTab: 'it', itClass: e.fqcn, from: 'ei', returnTo: loc.pathname, openStage: 'reproduction', backLabel: `${itemKey} · Reproduction Analysis` } })
+  const runBadge = k => { const v = runs[k]; if (!v) return null; const ok = v.status === 'done' && /BUILD SUCCESS/.test(v.out || ''); return <span style={{ fontSize: 11, color: v.status === 'running' || v.status === 'starting' ? '#ff9800' : ok ? '#2e7d32' : '#c62828' }}>{v.status === 'running' || v.status === 'starting' ? '⏳ running…' : ok ? '✔ passed' : '✖ ' + (v.status === 'done' ? 'failed' : v.status)}</span> }
   useEffect(() => { api(url).then(r => setSteps(r.ok ? r.steps : [])) }, [itemKey])
   const save = async next => { setSteps(next); const r = await api(url, 'PUT', { steps: next }); if (!r.ok) setMsg(r.error) }
   const fromJira = async () => {
@@ -503,6 +527,29 @@ function ReproSteps({ itemKey, typ }) {
           {it.ok && it.fqcn && it.app && <button className="btn btn-sm btn-primary" style={{ marginTop: 6 }}
             onClick={() => nav2(`/local-app/${it.app}`, { state: { openTab: 'it', itClass: it.fqcn, from: 'ei', returnTo: loc.pathname, openStage: 'reproduction', backLabel: `${itemKey} · Reproduction Analysis` } })}>▶ Execute in App › IT</button>}
           {it.prompt && <textarea readOnly value={it.prompt} rows={5} style={{ ...field, width: '100%', marginTop: 6 }} title="Prompt - paste it into your AI tool manually" />}
+        </div>)}
+      {its.length > 0 && (
+        <div style={{ border: '1px solid var(--border)', borderRadius: 6, padding: 8, marginBottom: 8 }}>
+          <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>Generated integration tests</div>
+          {its.map(e => (
+            <div key={e.fqcn} style={{ marginBottom: 8 }}>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 12 }}>
+                <b style={{ wordBreak: 'break-all' }}>{e.fqcn}</b><span style={{ color: 'var(--text-muted)' }}>module {e.module}</span>
+                {!e.exists && <span style={{ color: '#c62828' }}>file not found</span>}
+                <span style={{ flex: 1 }} />
+                {runBadge(e.fqcn)}
+                <button className="btn btn-sm" disabled={!e.exists || runs[e.fqcn]?.status === 'running'} onClick={() => runIt(e)} title="Run the whole class locally">▶ Run class</button>
+                <button className="btn btn-sm" disabled={!e.exists} onClick={() => openInApp(e)} title="Open it in the application's IT tab; the Back button there returns to this stage">Open in App › IT ↗</button>
+              </div>
+              {e.methods.map(m => (
+                <div key={m} style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12, padding: '2px 0 2px 18px' }}>
+                  <code style={{ flex: 1, wordBreak: 'break-all' }}>{m}</code>{runBadge(e.fqcn + '#' + m)}
+                  <button className="btn btn-sm" disabled={runs[e.fqcn + '#' + m]?.status === 'running'} onClick={() => runIt(e, m)} title="Run only this method locally">▶ Run method</button>
+                </div>))}
+              {e.exists && e.methods.length === 0 && <div style={{ fontSize: 12, color: 'var(--text-muted)', paddingLeft: 18 }}>No @Test method found in the class.</div>}
+              {Object.entries(runs).filter(([k, v]) => (k === e.fqcn || k.startsWith(e.fqcn + '#')) && v.out).slice(-1).map(([k, v]) => (
+                <pre key={k} style={{ margin: '4px 0 0 18px', maxHeight: 200, overflow: 'auto', fontSize: 11, background: 'var(--surface2)', padding: 6, borderRadius: 4, whiteSpace: 'pre-wrap' }}>{k + '\n' + v.out}</pre>))}
+            </div>))}
         </div>)}
       {steps === null ? <span className="spinner" style={{ width: 12, height: 12, borderWidth: 1.5 }} /> : steps.length === 0 ? <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>No steps yet - populate from JIRA or add them manually.</div> :
         steps.map((t, i) => (
@@ -628,11 +675,12 @@ function FixPanel({ itemKey, typ }) {
 
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', margin: '8px 0', flexWrap: 'wrap' }}>
         <span style={{ fontSize: 12 }}>Failing test:</span>
-        <input value={s.test} onChange={e => setS({ ...s, test: e.target.value })} onBlur={save} placeholder="Class#method" style={{ ...field, width: 460 }} />
+        <input value={s.test} onChange={e => setS({ ...s, test: e.target.value })} onBlur={save} placeholder="Class#method, Class.method, pkg.Class#m1+m2 … (several allowed)" title="Any format: Class#method, Class.method, pkg.Class#m1+m2, Class::method, several separated by space / comma / line" style={{ ...field, width: 460 }} />
         <span style={{ fontSize: 12 }}>module</span>
         <input value={s.test_module} onChange={e => setS({ ...s, test_module: e.target.value })} onBlur={save} placeholder="e.g. claims-st" style={{ ...field, width: 120 }} />
       </div>
 
+      {d.tests?.length > 0 && <div style={{ fontSize: 11, color: 'var(--text-muted)', margin: '-4px 0 8px' }}>Runs: {d.tests.map(x => <code key={x.spec} style={{ marginRight: 8 }}>{x.spec}</code>)}{s.test_module ? '' : ' (module not found - enter it)'}</div>}
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
         <button className="btn btn-sm btn-primary" disabled={busy} onClick={() => act('implement', s)}>{run(d.agent) ? 'Claude is fixing…' : '🧠 Implement Fix'}</button>
         <button className="btn btn-sm" disabled={busy || !d.modules.length} onClick={() => act('build', { with_deps: s.with_deps })}>{run(d.build) ? 'Building / deploying…' : '🔨 Build & Deploy'}</button>
