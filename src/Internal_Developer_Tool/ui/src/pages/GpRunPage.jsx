@@ -332,7 +332,7 @@ function AutoGpPanel({ app }) {
   )
 }
 
-function CreateModal({ onClose, initial, releaseBranch, featureBranch, app }) {
+function CreateModal({ onClose, initial, releaseBranch, featureBranch, app, env }) {
   const isYes = v => String(v || '').toLowerCase() === 'yes'
   const _isMaster = b => b === 'master' || b === 'main'
   const computedDest = releaseBranch
@@ -363,6 +363,12 @@ function CreateModal({ onClose, initial, releaseBranch, featureBranch, app }) {
   }, [featureBranch])
   const [busy, setBusy] = useState(false)
   const [err,  setErr]  = useState('')
+  const [defMsg, setDefMsg] = useState('')
+  useEffect(() => {      // default checked values: one set per environment (Local / Remote) and application
+    if (!(env && app) || initial) return
+    fetch(`/api/tools/gp-run/new-run-defaults?env=${env}&app=${encodeURIComponent(app)}`).then(r => r.json())
+      .then(d => { if (d.ok) setForm(p => ({ ...p, ...d.values })) }).catch(() => {})
+  }, [])   // eslint-disable-line
   const [showIntegSettings, setShowIntegSettings] = useState(false)
   const [integCategories,   setIntegCategories]   = useState([])
   const [integGroups,       setIntegGroups]       = useState({})
@@ -517,6 +523,10 @@ function CreateModal({ onClose, initial, releaseBranch, featureBranch, app }) {
                 onChange={e => setForm(p => ({ ...p, auto_retrigger_ut: e.target.checked }))} style={{ width: 16, height: 16, cursor: 'pointer' }} />
               Fix and Auto-retrigger GP on UT Failure
             </label>
+            {(env && app) && <button type="button" className="btn btn-sm" title={`Save the current selections as the default for ${env} ${app}`} onClick={async () => {
+              const r = await fetch('/api/tools/gp-run/new-run-defaults', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ env: env, app: app, values: { auto_merge: form.auto_merge, run_sonar: form.run_sonar, run_integration_test: form.run_integration_test, auto_retrigger: form.auto_retrigger, auto_retrigger_ut: form.auto_retrigger_ut, max_retriggers: form.max_retriggers } }) }).then(r => r.json()).catch(() => ({}))
+              setDefMsg(r.ok ? 'saved' : 'could not save')
+            }}>💾 Save as default{defMsg ? ` - ${defMsg}` : ''}</button>}
             {((form.auto_retrigger && form.run_sonar) || form.auto_retrigger_ut) && <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>max retriggers
               <input type="number" min="1" max="10" value={form.max_retriggers} onChange={e => setForm(p => ({ ...p, max_retriggers: e.target.value }))}
                 style={{ width: 52, margin: '0 4px', fontSize: 12, padding: '2px 4px' }} /></span>}
@@ -1585,7 +1595,7 @@ export default function GpRunPage() {
 // ---------------------------------------------------------------------------
 // Embeddable tab — same features as GpRunPage, fixed to one app
 // ---------------------------------------------------------------------------
-export function GpRunTab({ app, branch, releaseBranch: _releaseBranchProp, featureBranch: _featureBranchProp, autoNewRun = false }) {
+export function GpRunTab({ app, branch, releaseBranch: _releaseBranchProp, featureBranch: _featureBranchProp, autoNewRun = false, env }) {
   const navigate = useNavigate()
   const [rows,          setRows]          = useState([])
   const [meta,          setMeta]          = useState({})
@@ -1995,7 +2005,7 @@ export function GpRunTab({ app, branch, releaseBranch: _releaseBranchProp, featu
       )}
 
       {(showCreate || cloneSource) && (
-        <CreateModal app={app}
+        <CreateModal app={app} env={env}
           key={`tab-${releaseBranch ?? 'loading'}`}
           initial={cloneSource || undefined}
           releaseBranch={releaseBranch}
