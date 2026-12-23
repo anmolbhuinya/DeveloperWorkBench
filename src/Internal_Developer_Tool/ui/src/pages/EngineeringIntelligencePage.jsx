@@ -238,7 +238,8 @@ function BranchPanel({ d, itemKey, reload }) {
   const [publish, setPublish] = useState(true)      // after creating from the release branch: remote branch, empty commit, push, PR, GP run
   const [gps, setGps] = useState({})              // feature branch -> its first (baseline) GP run
   const [retrig, setRetrig] = useState({})          // branch -> project id that the retriggered run must exceed
-  const [gpWatch, setGpWatch] = useState(false)    // poll for the GP job link after a publish
+  const [gpWatch, setGpWatch] = useState(false)
+  const [pendingBase, setPendingBase] = useState({})  // branch -> baseline GP waiting for the IT push    // poll for the GP job link after a publish
   const retrigRef = useRef({})
   retrigRef.current = retrig
   const loadGps = useCallback(() => {
@@ -247,7 +248,9 @@ function BranchPanel({ d, itemKey, reload }) {
       const m = {}
       ;(d.rows || []).forEach(r => { const b = (r.feature_branch || '').trim(); if (b && (!m[b] || Number(r.project_id) > Number(m[b].project_id))) m[b] = r })
       Object.entries(retrigRef.current).forEach(([b, prev]) => { if (!m[b] || Number(m[b].project_id) <= prev) m[b] = { project_id: prev, status: 'starting', branch: b } })
-      setGps(m); if ((proj?.branches || []).every(([, v]) => m[v]?.jenkins_url)) setGpWatch(false)
+      setGps(m)
+      fetch(`/api/project-management/sprint/ei-baseline?app=${encodeURIComponent(a)}`).then(r => r.json()).then(x => { const p = {}; (x.items || []).forEach(i => { if (i.state === 'pending') p[i.branch] = i }); setPendingBase(p) }).catch(() => {})
+      if ((proj?.branches || []).every(([, v]) => m[v]?.jenkins_url)) setGpWatch(false)
     }).catch(() => {})
   }, [pv?.rule?.application, proj?.application, proj?.branches?.length])   // eslint-disable-line
   useEffect(() => { loadGps() }, [loadGps])
@@ -322,8 +325,9 @@ function BranchPanel({ d, itemKey, reload }) {
           <span style={{ width: 64, color: 'var(--text-muted)' }}>{k}</span>
           <button onClick={() => setup(v)} disabled={!!busy} title="Check this branch out in the local application" style={{ background: 'none', border: 'none', color: 'var(--primary)', textDecoration: 'underline dotted', cursor: 'pointer', fontFamily: 'monospace', fontSize: 12, padding: 0 }}>{v}</button>
           {gps[v] && (gps[v].jenkins_url
-            ? <a href={gps[v].jenkins_url} target="_blank" rel="noreferrer" title={`Baseline GP job - ${gps[v].status || ''}`} style={{ fontSize: 11, padding: '1px 8px', borderRadius: 8, border: '1px solid var(--border)', textDecoration: 'none', whiteSpace: 'nowrap' }}>GP #{String(gps[v].job_id || '').replace(/^#/, '') || gps[v].project_id} · {gps[v].status || 'running'}</a>
-            : <span style={{ fontSize: 11, color: 'var(--text-muted)' }} title="Waiting for the Jenkins job to start">GP {gps[v].status || 'starting'}…</span>)}
+            ? <a href={gps[v].jenkins_url} target="_blank" rel="noreferrer" title={`Baseline GP job - ${gps[v].status || ''}`} style={{ fontSize: 11, padding: '1px 8px', borderRadius: 8, border: '1px solid var(--border)', textDecoration: 'none', whiteSpace: 'nowrap' }}>Baseline GP #{String(gps[v].job_id || '').replace(/^#/, '') || gps[v].project_id} · {gps[v].status || 'running'}</a>
+            : <span style={{ fontSize: 11, color: 'var(--text-muted)' }} title="Waiting for the Jenkins job to start">Baseline GP {gps[v].status || 'starting'}…</span>)}
+          {!gps[v] && pendingBase[v] && <span style={{ fontSize: 11, color: 'var(--text-muted)' }} title={`When the IT is committed and pushed, a pull request to ${pendingBase[v].base} is opened and the baseline GP is triggered`}>Baseline GP: after the IT is pushed</span>}
           {gps[v] && gps[v].status !== 'starting' && <button onClick={() => retriggerGp(v, gps[v])} disabled={!!busy} title="Retrigger the baseline GP - the new run replaces this GP job" style={{ background: 'none', border: '1px solid var(--border)', borderRadius: 8, cursor: 'pointer', fontSize: 11, padding: '0 6px' }}>↻ Retrigger GP</button>}
           <button onClick={() => del(k, v)} disabled={!!busy} title="Delete the local branch" style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#999' }}>🗑</button>
         </div>))}
@@ -336,8 +340,8 @@ function BranchPanel({ d, itemKey, reload }) {
       {relBr && (
         <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap', fontSize: 12, marginTop: 6 }}>
           <label>Create from <select value={from} onChange={e => setFrom(e.target.value)} style={field}><option value="release">{relBr} (release branch)</option><option value="default">master / main</option></select></label>
-          {from === 'release' && <label style={{ display: 'flex', gap: 6, alignItems: 'center', cursor: 'pointer' }} title="Create the remote branch with the same name, make an empty commit, push, open a pull request to the release branch and execute GP">
-            <input type="checkbox" checked={publish} onChange={e => setPublish(e.target.checked)} /> Publish: remote branch → empty commit → push → PR to {relBr} → GP run</label>}
+          {from === 'release' && <label style={{ display: 'flex', gap: 6, alignItems: 'center', cursor: 'pointer' }} title="Nothing is pushed now. When the IT is generated, run locally, committed and pushed (Git Push), the pull request to the release branch is opened and the baseline GP is triggered">
+            <input type="checkbox" checked={publish} onChange={e => setPublish(e.target.checked)} /> Baseline GP after the IT is pushed (PR to {relBr} + GP)</label>}
         </div>)}
       {busy.startsWith('setup') && <div style={{ fontSize: 12, marginTop: 8 }}><span className="spinner" style={{ width: 12, height: 12, borderWidth: 1.5 }} /> Setting up the branch…</div>}
       {err && <div className="alert alert-error" style={{ marginTop: 8, fontSize: 12 }}>{err}</div>}
