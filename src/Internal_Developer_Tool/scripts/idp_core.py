@@ -14333,6 +14333,22 @@ def create_flask_app():
     except Exception:
         pass
 
+    _ACCOUNT_FILE = GP_ROOT / "account.json"
+
+    def _account_email():
+        import json as _j
+        try: return str(_j.loads(_ACCOUNT_FILE.read_text(encoding="utf-8")).get("email") or "").strip()
+        except Exception: return "abhuinya@healthedge.com"        # default until it is changed on the Account page
+
+    @app.route("/api/account/email", methods=["GET", "POST"])
+    def api_account_email():
+        import json as _j, re as _r
+        if request.method == "POST":
+            em = str((request.get_json(silent=True) or {}).get("email") or "").strip()
+            if em and not _r.fullmatch(r"[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+", em): return jsonify({"ok": False, "error": "Not a valid email address"})
+            _ACCOUNT_FILE.write_text(_j.dumps({"email": em}), encoding="utf-8")
+        return jsonify({"ok": True, "email": _account_email()})
+
     @app.route("/api/tools/gp-run/trigger", methods=["POST"])
     def api_gp_run_trigger():
         import subprocess as _sp, uuid as _uuid, os as _os2, sys as _sys, time as _tm
@@ -14345,7 +14361,7 @@ def create_flask_app():
         _, logf, codef = _gp_run_paths(run_id)
         cmd = [_sys.executable, "-c", _GP_LAUNCHER, str(codef),
                _sys.executable, str(GP_ROOT / "scripts" / "gprun_tool.py")] + _gp_args[1:]
-        _env = {**_os2.environ, "PYTHONUNBUFFERED": "1"}
+        _env = {**_os2.environ, "PYTHONUNBUFFERED": "1", "GP_EMAIL_RECIPIENT": str(data.get("email_recipient") or _account_email())}
         _auto_bp = _GP_PROJECTS_MAXPID(data.get("app", "Payor"), data.get("feature_branch", "")) if (data.get("auto_retrigger") or data.get("auto_retrigger_ut")) else 0
         try:
             with open(logf, "wb") as lh:

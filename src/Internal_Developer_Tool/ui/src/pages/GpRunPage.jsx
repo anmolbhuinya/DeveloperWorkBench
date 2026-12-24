@@ -1,4 +1,4 @@
-import IntegGroupPicker, { selectedIntegGroups } from '../components/IntegGroupPicker'
+import IntegGroupPicker, { selectedIntegGroups, selectedCats, integUnion, CategoryMultiSelect } from '../components/IntegGroupPicker'
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useNavigate, Link } from 'react-router-dom'
 import WorkflowBackButton from '../components/WorkflowBackButton'
@@ -370,6 +370,8 @@ function CreateModal({ onClose, initial, releaseBranch, featureBranch, app, env 
       .then(d => { if (d.ok) setForm(p => ({ ...p, ...d.values })) }).catch(() => {})
   }, [])   // eslint-disable-line
   const [showIntegSettings, setShowIntegSettings] = useState(false)
+  const [emailRcpt, setEmailRcpt] = useState('')
+  useEffect(() => { fetch('/api/account/email').then(r => r.json()).then(d => d.ok && setEmailRcpt(d.email || '')).catch(() => {}) }, [])
   const [integCategories,   setIntegCategories]   = useState([])
   const [integGroups,       setIntegGroups]       = useState({})
   const [integSettings, setIntegSettings] = useState(() => {
@@ -417,9 +419,9 @@ function CreateModal({ onClose, initial, releaseBranch, featureBranch, app, env 
   const submit = async () => {
     if (!form.feature_branch.trim()) { setErr('Feature Branch is required.'); return }
     if (!form.dest_branch.trim()) { setErr('Dest Branch is required.'); return }
-    const catGroups    = integGroups[catKey] || []
-    const pickedGroups = selectedIntegGroups(catGroups, (integSettings.excluded || {})[catKey])
+    const { all: catGroups, picked: pickedGroups, cats: selCats } = integUnion(catOptions, integSettings, integGroups)
     const useCustom    = !!(integSettings.custom_groups || '').trim()
+    if (form.run_integration_test && !useCustom && catOptions.length > 0 && selCats.length === 0) { setErr('Select at least one Test Group Category.'); return }
     if (form.run_integration_test && !useCustom && catGroups.length > 0 && pickedGroups.length === 0) {
       setErr('Select at least one INTEG_TEST_GROUP.'); return
     }
@@ -435,10 +437,11 @@ function CreateModal({ onClose, initial, releaseBranch, featureBranch, app, env 
         auto_retrigger:        !!form.auto_retrigger && form.run_sonar,
         auto_retrigger_ut:     !!form.auto_retrigger_ut,
         max_retriggers:        Math.max(1, parseInt(form.max_retriggers) || 1),
-        integ_category:        form.run_integration_test && catOptions.length > 0 ? catKey : '',
+        integ_category:        form.run_integration_test && catOptions.length > 0 && (pickedGroups.length > 0 || !useCustom) ? (selCats[0] || '') : '',
         integ_custom:          form.run_integration_test ? (integSettings.custom_groups || '') : '',
+        email_recipient: form.run_integration_test ? emailRcpt.trim() : '',
         // only sent when something was deselected; otherwise the category's full list applies
-        integ_groups:          form.run_integration_test && !useCustom && pickedGroups.length < catGroups.length ? pickedGroups.join(',') : '',
+        integ_groups:          form.run_integration_test && (selCats.length > 1 || pickedGroups.length < catGroups.length) ? pickedGroups.join(',') : '',
       }
       const r = await fetch('/api/tools/gp-run/trigger', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -543,21 +546,18 @@ function CreateModal({ onClose, initial, releaseBranch, featureBranch, app, env 
               </div>
               {catOptions.length > 0 && <div className="form-group" style={{ marginBottom: 10 }}>
                 <label className="field-label" style={{ fontSize: 11 }}>Test Group Category</label>
-                <select
-                  value={currentCat}
-                  onChange={e => saveInteg({ category: e.target.value })}
-                  style={{ fontSize: 13, padding: '5px 8px', borderRadius: 6, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text)', width: '100%' }}
-                >
-                  {catOptions.map(c => <option key={c} value={c}>{c}</option>)}
-                </select>
+                <CategoryMultiSelect options={catOptions} selected={selectedCats(catOptions, integSettings)} onChange={v => saveInteg({ categories: v, category: v[0] || '' })} />
               </div>}
-              <IntegGroupPicker
-                groups={integGroups[currentCat] || []}
-                excluded={(integSettings.excluded || {})[currentCat]}
-                disabled={!!(integSettings.custom_groups || '').trim()}
-                onChange={ex => saveInteg({ excluded: { ...(integSettings.excluded || {}), [currentCat]: ex } })} />
-              <div className="form-group" style={{ marginBottom: 0 }}>
-                <label className="field-label" style={{ fontSize: 11 }}>Custom Test Groups <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>(comma-separated, overrides category)</span></label>
+              {(catOptions.length === 0 ? ['*'] : selectedCats(catOptions, integSettings)).map(c => (
+                <div key={c}>
+                  {catOptions.length > 1 && <div style={{ fontSize: 11, fontWeight: 600, margin: '2px 0' }}>{c}</div>}
+                  <IntegGroupPicker
+                    groups={integGroups[c] || []}
+                    excluded={(integSettings.excluded || {})[c]}
+                    onChange={ex => saveInteg({ excluded: { ...(integSettings.excluded || {}), [c]: ex } })} />
+                </div>))}
+              <div className="form-group" style={{ marginBottom: 10 }}>
+                <label className="field-label" style={{ fontSize: 11 }}>Custom Test Groups <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>(comma-separated, in addition to the selected categories)</span></label>
                 <textarea
                   value={integSettings.custom_groups || ''}
                   onChange={e => saveInteg({ custom_groups: e.target.value })}
@@ -565,6 +565,11 @@ function CreateModal({ onClose, initial, releaseBranch, featureBranch, app, env 
                   rows={3}
                   style={{ fontSize: 12, padding: '6px 8px', borderRadius: 6, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text)', width: '100%', resize: 'vertical', fontFamily: 'monospace', boxSizing: 'border-box' }}
                 />
+              </div>
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="field-label" style={{ fontSize: 11 }}>EMAIL_RECIPIENT <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>(from Account; change it there to save)</span></label>
+                <input value={emailRcpt} onChange={e => setEmailRcpt(e.target.value)} placeholder="name@company.com"
+                  style={{ fontSize: 12, padding: '5px 8px', borderRadius: 6, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text)', width: '100%', boxSizing: 'border-box' }} />
               </div>
             </div>
           )}
