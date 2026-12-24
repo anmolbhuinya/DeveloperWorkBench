@@ -424,7 +424,7 @@ def copy_build_parameters(src_wb, dst_wb, feature_branch, dest_branch, auto_merg
                 break
     if integ_groups:  # explicit selection from the UI overrides the category's full list
         _integ_group = integ_groups
-    if (integ_custom or "").strip():  # custom test groups replace the category / selected groups entirely
+    if (integ_custom or "").strip() and not integ_groups and not integ_category:  # custom groups alone (no category groups selected)
         _integ_group = ""
 
     # Write mandatory params FIRST — guaranteed to be present with correct values
@@ -437,6 +437,7 @@ def copy_build_parameters(src_wb, dst_wb, feature_branch, dest_branch, auto_merg
         "INTEG_TEST_GROUP_CATEGORY": cat,
         "INTEG_TEST_GROUP":          _integ_group,
         "INTEG_TEST_GROUP_CUSTOM":   integ_custom or "",
+        "EMAIL_RECIPIENT":           os.environ.get("GP_EMAIL_RECIPIENT", ""),   # Account email
     }
     if not cat:
         del _MANDATORY["INTEG_TEST_GROUP_CATEGORY"]

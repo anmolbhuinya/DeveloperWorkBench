@@ -4,6 +4,31 @@ export function selectedIntegGroups(groups, excluded) {
   return (groups || []).filter(g => !(excluded || []).includes(g))
 }
 
+// Test Group Category is multi-select: integSettings.categories (falls back to the old single `category`)
+export function selectedCats(options, s) {
+  if (Array.isArray(s?.categories)) return (options || []).filter(c => s.categories.includes(c))   // may be empty (all deselected)
+  const ok = (options || []).filter(c => c === s?.category)
+  return ok.length ? ok : ((options || []).length ? [options[0]] : [])
+}
+// groups to send: union of the checked groups of every selected category (a flat '*' list when the job has no categories)
+export function integUnion(options, s, groupsByCat) {
+  const cats = (options || []).length === 0 ? ['*'] : selectedCats(options, s)
+  const all = [], picked = []
+  cats.forEach(c => { selectedIntegGroups(groupsByCat[c] || [], (s?.excluded || {})[c]).forEach(g => { if (!picked.includes(g)) picked.push(g) }); (groupsByCat[c] || []).forEach(g => { if (!all.includes(g)) all.push(g) }) })
+  return { cats, all, picked }
+}
+export function CategoryMultiSelect({ options, selected, onChange }) {
+  const toggle = c => onChange(selected.includes(c) ? selected.filter(x => x !== c) : [...selected, c])
+  return (
+    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 14px', alignItems: 'center', border: '1px solid var(--border)', borderRadius: 6, background: 'var(--surface)', padding: '6px 8px' }}>
+      <span style={{ display: 'flex', gap: 8, fontSize: 11 }}>
+        <a href="#all" onClick={e => { e.preventDefault(); onChange([...options]) }}>Select all</a>
+        <a href="#none" onClick={e => { e.preventDefault(); onChange([]) }}>Deselect all</a>
+      </span>
+      {options.map(c => <label key={c} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer' }}><input type="checkbox" checked={selected.includes(c)} onChange={() => toggle(c)} />{c}</label>)}
+    </div>)
+}
+
 export default function IntegGroupPicker({ groups, excluded, onChange, disabled }) {
   const ex = excluded || []
   const all = groups || []
