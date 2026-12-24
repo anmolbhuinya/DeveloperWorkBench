@@ -77,8 +77,8 @@ const SECTIONS = [
     label: 'Tools',
     path: '/developer-tools',
     items: [
-      { label: 'GP Build Report', path: '/developer-tools/gp-build-report' },
       { label: 'AI PR Review',  path: '/developer-tools/copilot-review' },
+      { label: 'GP Build Report', path: '/developer-tools/gp-build-report' },
       { label: 'Sonar Report',  path: '/developer-tools/sonar-report'   },
       { label: 'GP IT Report',  path: '/developer-tools/gp-it-report'   },
       { label: 'Regression Parity', path: '/developer-tools/regression-parity' },

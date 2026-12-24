@@ -3,18 +3,18 @@ import { useNavigate } from 'react-router-dom'
 
 const CARDS = [
   {
-    id: 'gp-build',
-    path: '/developer-tools/gp-build-report',
-    icon: '🏗',
-    title: 'GP Build Report',
-    desc: 'Build-stage status of a GP Jenkins build, the UT failures from the UT build log and an AI fix',
-  },
-  {
     id: 'copilot',
     path: '/developer-tools/copilot-review',
     icon: '🤖',
     title: 'AI PR Review',
     desc: 'View GitHub Copilot inline review comments for a Pull Request',
+  },
+  {
+    id: 'gp-build',
+    path: '/developer-tools/gp-build-report',
+    icon: '🏗',
+    title: 'GP Build Report',
+    desc: 'Build-stage status of a GP Jenkins build, the UT failures from the UT build log and an AI fix',
   },
   {
     id: 'sonar',
