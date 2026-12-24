@@ -187,9 +187,9 @@ export default function GpItReportPage() {
 
   const modOf = f => mods ? (mods[f.cls] || '') : (cfg.module || modules[0] || '')
   const absent = f => !!mods && !mods[f.cls]
-  const outcome = f => {            // for the selected scope
+  const outcome = (f, sc = scope) => {            // for the selected scope (or the given one)
     if (absent(f)) return 'absent'
-    const r = R(key(f)); if (!r || r.state === 'queued') return r ? 'queued' : 'notrun'
+    const r = results[`${sc}|${key(f)}`]; if (!r || r.state === 'queued') return r ? 'queued' : 'notrun'
     if (r.state === 'running') return 'running'
     if (r.state === 'passed') return 'passed'
     if (r.state === 'aborted') return 'aborted'
@@ -253,16 +253,21 @@ export default function GpItReportPage() {
   }, [failed, results, scope, mods, gmode])   // eslint-disable-line
 
   // categorize every failed IT with the rules; rule order = priority
-  const categorized = useMemo(() => {
-    if (!catz) return []
+  const classifyIn = (f, sc) => {
     const rules = catz.rules.rules || [], rcs = catz.catalogue.rootCauses || []
-    const by = new Map()
-    failed.forEach(f => {
-      const r = R(key(f)), rg = regOf(f), bgr = bgOf(f)
+    {
+      const r = results[`${sc}|${key(f)}`], rg = regOf(f), bgr = bgOf(f)
       const L = r?.state === 'passed' ? 'PASS' : r?.state === 'failed' ? 'FAIL' : r?.state === 'aborted' ? 'ABORTED' : 'NOT_RUN'
       const st = x => x === undefined || x === null ? 'UNKNOWN' : x.status === 'failed' ? 'FAIL' : x.status === 'passed' ? 'PASS' : 'UNKNOWN'
       const ctx = { R: st(rg), BG: st(bgr), G: 'FAIL', L, msg: { R: rg?.error || '', BG: bgr?.error || '', G: firstLine(f), L: r?.reason || '' }, text: [f.error, (f.stack || '').slice(0, 3000), r?.reason, rg?.error, bgr?.error].join('\n') }
-      const c = classify(ctx, rules, rcs, catz.priority)
+      return classify(ctx, rules, rcs, catz.priority)
+    }
+  }
+  const categorized = useMemo(() => {
+    if (!catz) return []
+    const by = new Map()
+    failed.forEach(f => {
+      const c = classifyIn(f, scope)
       const k = c.inconclusive ? 9998 : c.rule ? c.index : 9999
       if (!by.has(k)) by.set(k, { rule: c.rule, index: k, inconclusive: c.inconclusive, items: [] })
       by.get(k).items.push({ f, c })
@@ -271,20 +276,23 @@ export default function GpItReportPage() {
   }, [catz, failed, results, scope, reg, bg])   // eslint-disable-line
 
   const catOf = useMemo(() => { const m = {}; categorized.forEach(g => g.items.forEach(i => { m[key(i.f)] = g.rule ? g.rule.category : g.inconclusive ? 'Inconclusive' : 'Uncategorized'; m[key(i.f) + '|c'] = i.c })); return m }, [categorized])
-  const exportRows = () => failed.map(f => {
-    const L = results[`local|${key(f)}`], Rm = results[`remote|${key(f)}`]
-    const o = outcome(f)
-    return { class: f.cls, method: f.name, module: mods ? mods[f.cls] || '(absent)' : '', gp_failure: `GP: ${firstLine(f)}`, baseline_gp: bgLine(f), regression: regLine(f), rule: catOf[key(f) + '|c']?.rule?.id || catOf[key(f) + '|c']?.tentative?.rule?.id || '',
-      likely_root_causes: (catOf[key(f) + '|c']?.causes || []).slice(0, 3).map(x => `${x.rc.id} ${x.rc.category}`).join('; '), evidence: (catOf[key(f) + '|c']?.evidence || []).join('; '),
-      local: L?.state || '', local_time: fmtMs(L?.ms), local_failure: L?.reason ? `Local: ${L.reason}` : '',
-      remote: Rm?.state || '', remote_time: fmtMs(Rm?.ms), remote_failure: Rm?.reason ? `Remote: ${Rm.reason}` : '', outcome: OUT[o][0],
-      group_reason: groupKey(f), category: catOf[key(f)] || '', group_outcome: o === 'passed' ? 'Passed' : o === 'same' ? 'Failed - same reason as GP' : o === 'diff' ? 'Failed - different reason' : o === 'absent' ? 'Absent locally' : o === 'aborted' ? 'Aborted' : 'Not run yet' }
+  const catName = c => c.rule ? c.rule.category : c.inconclusive ? 'Inconclusive' : 'Uncategorized'
+  // remediation of an IT: that of its likely root causes, else the recommended remediation of the matched rule
+  const remedOf = c => { const rs = [...new Set((c.causes || []).slice(0, 3).flatMap(x => x.rc.remediation || []))]; return rs.length ? rs : ((c.rule || c.tentative?.rule)?.recommendedRemediation || []) }
+  const exportSet = sc => failed.map(f => {
+    const L = results[`${sc}|${key(f)}`], Lb = sc === 'remote' ? 'Remote' : 'Local'
+    const o = outcome(f, sc), c = catz ? classifyIn(f, sc) : { causes: [], evidence: [] }
+    return { class: f.cls, method: f.name, module: mods ? mods[f.cls] || '(absent)' : '', gp_failure: `GP: ${firstLine(f)}`, baseline_gp: bgLine(f), regression: regLine(f), rule: c.rule?.id || c.tentative?.rule?.id || '',
+      likely_root_causes: (c.causes || []).slice(0, 3).map(x => `${x.rc.id} ${x.rc.category}`).join('; '), evidence: (c.evidence || []).join('; '), remediation: remedOf(c).join('; '),
+      [sc]: L?.state || '', [`${sc}_time`]: fmtMs(L?.ms), [`${sc}_failure`]: L?.reason ? `${Lb}: ${L.reason}` : '', outcome: OUT[o][0],
+      group_reason: groupKey(f), category: catz ? catName(c) : '', group_outcome: o === 'passed' ? 'Passed' : o === 'same' ? 'Failed - same reason as GP' : o === 'diff' ? 'Failed - different reason' : o === 'absent' ? 'Absent locally' : o === 'aborted' ? 'Aborted' : 'Not run yet' }
   })
+  const exportRows = () => ({ Local: exportSet('local'), Remote: exportSet('remote') })
   async function exportReport(fmt) {
     if (fmt === 'html') {
       // standalone HTML built by the server so it matches the Excel / CSV columns
     }
-    const r = await fetch('/api/tools/gp-it-report/export', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ format: fmt, url: repUrl, rows: exportRows() }) })
+    const r = await fetch('/api/tools/gp-it-report/export', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ format: fmt, url: repUrl, bg_url: bgUrl.trim(), reg_url: regUrl.trim(), sets: exportRows() }) })
     const a = document.createElement('a'); a.href = URL.createObjectURL(await r.blob()); a.download = `gp_it_report.${fmt}`; a.click()
   }
 
@@ -392,7 +400,7 @@ export default function GpItReportPage() {
             <span style={{ flex: 1 }} />
             {(stats.ran > 0 || running) && <span style={{ fontSize: 12 }}>Ran <b>{stats.ran}</b>, Passed <b style={{ color: C.pass }}>{stats.pass}</b>, Failed <b style={{ color: C.fail }}>{stats.fail}</b> on {scope} out of <b>{failed.length}</b>{stats.ms ? ` · ${fmtMs(stats.ms)}` : ''}</span>}
             <select style={sel} value={filter} onChange={e => setFilter(e.target.value)} title={`Filter by the ${scope} run result`}>
-              <option value="all">All Failed ITs</option><option value="passed">Passed on {scope}</option><option value="failed">Failed on {scope}</option>
+              <option value="all">All GP Failed ITs</option><option value="passed">Passed on {scope}</option><option value="failed">Failed on {scope}</option>
               <option value="same">Failed - same reason</option><option value="diff">Failed - different reason</option><option value="notrun">Not run</option><option value="absent">Absent locally</option>
             </select>
             <select style={sel} value="" onChange={e => e.target.value && exportReport(e.target.value)} title="Export the report">
@@ -408,7 +416,7 @@ export default function GpItReportPage() {
           {!failed.length ? <div className="card">No failed ITs in this build.</div> : (
             <>
               <div style={{ display: 'flex', gap: 4, marginBottom: 10, borderBottom: '1px solid var(--border)' }}>
-                {[['all', 'All Failed ITs'], ['groups', 'Grouped Failed ITs'], ['cat', 'Categorized Failed ITs']].map(([id, label]) => (
+                {[['all', 'All GP Failed ITs'], ['groups', 'Grouped Failed ITs'], ['cat', 'Categorized Failed ITs']].map(([id, label]) => (
                   <button key={id} onClick={() => setTab(id)} style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '6px 14px', fontSize: 13, color: 'var(--text)',
                     fontWeight: tab === id ? 700 : 400, borderBottom: tab === id ? '2px solid var(--primary, #58a6ff)' : '2px solid transparent' }}>{label}</button>
                 ))}
@@ -429,6 +437,7 @@ export default function GpItReportPage() {
                       : <button className="btn btn-sm btn-primary" onClick={() => runItems(failed)}>▶ Run all ({scope})</button>}
                   </div>
                   <div style={{ fontSize: 12, color: C.mute, marginBottom: 8 }}>Ordered by rule priority (⚙ to change). An IT moves to its new category once it has been run. Rules use GP, Baseline GP{bg ? '' : ' (add a baseline URL)'}, Regression{reg ? '' : ' (add a regression URL)'} and the {scope} run result{categorized.some(g => g.items.some(i => i.c.provisional)) ? ' - where a result is not available (no URL / not run) the best matching rule is shown.' : '.'}</div>
+                  <div style={{ fontSize: 11, color: C.mute, marginBottom: 8 }}><b>R</b> = Regression · <b>BG</b> = Baseline GP · <b>G</b> = GP (failed build) · <b>L</b> = {scope === 'remote' ? 'Remote' : 'Local'} run</div>
                   {categorized.map(g => {
                     const gid = String(g.index), open = openC[gid] !== false
                     const oc = g.items.map(i => outcome(i.f)), nRun = oc.filter(o => o === 'running').length, nPend = oc.filter(o => o === 'queued' || o === 'running').length, nDone = oc.filter(o => ['passed', 'same', 'diff'].includes(o)).length
@@ -454,6 +463,7 @@ export default function GpItReportPage() {
                               {c.provisional && <div style={{ color: '#ff9800' }}>{c.inconclusive ? 'INCONCLUSIVE' : 'Best match'} ({c.rule?.id || 'no rule'}) - not available: {c.reason}</div>}
                               {c.evidence.length > 0 && <div style={{ color: C.mute }}>{c.evidence.join(' · ')}</div>}
                               {c.causes.length ? <>Likely: {c.causes.slice(0, 3).map(x => <span key={x.rc.id} title={`Matched: ${x.pats.join(', ')}\n${(x.rc.remediation || []).join('\n')}`} style={{ marginRight: 8, color: '#7e57c2' }}>{x.rc.id} {x.rc.category}</span>)}</> : <span style={{ color: C.mute }}>{c.unknown ? 'unknown - insufficient evidence' : 'no root cause pattern matched - needs investigation'}</span>}
+                              {remedOf(c).length > 0 && <div style={{ color: '#2e7d32' }}><b>Remediation:</b> {remedOf(c).join(' · ')}</div>}
                             </div>
                           </div>
                         ))}
