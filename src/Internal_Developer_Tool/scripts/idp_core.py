@@ -9698,7 +9698,7 @@ def create_flask_app():
                 _set_status("Running: Step 2 — git pull")
                 _r2 = _sp_ex.run(
                     ["git", "pull"],
-                    capture_output=True, text=True, cwd=repo_path, timeout=180,
+                    capture_output=True, text=True, cwd=repo_path, timeout=1200,
                 )
                 _mark_step_end(2)
                 if _r2.returncode != 0:
@@ -22193,13 +22193,16 @@ done
             r = subprocess.run(
                 ["git", "pull"],
                 cwd=srcdir, capture_output=True, text=True,
-                encoding="utf-8", errors="replace",
-                creationflags=0x08000000, timeout=120,
+                encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
+                env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},      # never wait for a credential prompt
+                creationflags=0x08000000, timeout=1200,               # the Payor repo is large: a pull can take several minutes
             )
             out = (r.stdout + r.stderr).strip()
             if r.returncode == 0:
                 return jsonify({"ok": True, "output": out})
             return jsonify({"ok": False, "error": out or "git pull failed"})
+        except subprocess.TimeoutExpired:
+            return jsonify({"ok": False, "error": "git pull did not finish within 20 minutes - check the network / VPN, or run it in a terminal"})
         except Exception as e:
             return jsonify({"ok": False, "error": str(e)})
 
